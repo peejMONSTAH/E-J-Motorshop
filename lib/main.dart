@@ -11,6 +11,7 @@ import 'screens/products_screen.dart';
 import 'screens/reports_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/suppliers_screen.dart';
+import 'screens/ui.dart';
 import 'services/backup.dart';
 import 'services/session.dart';
 
@@ -57,6 +58,11 @@ class MotorshopApp extends StatelessWidget {
         accentColor: Colors.red,
         scaffoldBackgroundColor: const Color(0xFFF6F6F7),
         visualDensity: VisualDensity.standard,
+      ),
+      // Wraps the navigator, so pages, dialogs and popups all scale together.
+      builder: (context, child) => ValueListenableBuilder<String>(
+        valueListenable: Session.uiScale,
+        builder: (_, mode, _) => UiScaler(mode: mode, child: child!),
       ),
       home: const LoginScreen(),
     );

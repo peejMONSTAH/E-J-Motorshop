@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import '../data/database.dart';
 import '../main.dart';
 
@@ -21,5 +23,11 @@ class Session {
     return v == null || v.isEmpty ? fallback : v;
   }
 
-  static Future<void> reload() async => settings = await db.allSettings();
+  /// 'auto' or a fixed factor like '1.25'. Listened to by the app to rescale live.
+  static final uiScale = ValueNotifier<String>('auto');
+
+  static Future<void> reload() async {
+    settings = await db.allSettings();
+    uiScale.value = _s('uiScale', 'auto');
+  }
 }

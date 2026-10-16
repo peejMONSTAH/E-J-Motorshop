@@ -7,6 +7,53 @@ import '../data/database.dart';
 const kBorder = Color(0xFFE4E4E7);
 const kMuted = Color(0xFF71717A);
 
+/// Scales the whole UI (text, controls, spacing, dialogs) by one factor.
+///
+/// In 'auto' mode the factor grows with the window width, so a big monitor
+/// gets bigger text without the layout looking stretched.
+class UiScaler extends StatelessWidget {
+  const UiScaler({super.key, required this.mode, required this.child});
+  final String mode;
+  final Widget child;
+
+  static double factorFor(String mode, double width) {
+    final fixed = double.tryParse(mode);
+    if (fixed != null) return fixed.clamp(0.8, 2.0);
+    // 1280 px wide -> 1.15, 1920 -> ~1.5, capped at 1.8.
+    return (width / 1280 * 1.15).clamp(1.1, 1.8);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, box) {
+      final f = factorFor(mode, box.maxWidth);
+      final size = Size(box.maxWidth / f, box.maxHeight / f);
+      final mq = MediaQuery.of(context);
+      return ClipRect(
+        child: OverflowBox(
+          alignment: Alignment.topLeft,
+          minWidth: 0,
+          minHeight: 0,
+          maxWidth: double.infinity,
+          maxHeight: double.infinity,
+          child: Transform.scale(
+            scale: f,
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: size.width,
+              height: size.height,
+              child: MediaQuery(
+                data: mq.copyWith(size: size, padding: mq.padding / f, viewInsets: mq.viewInsets / f),
+                child: child,
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}
+
 class Panel extends StatelessWidget {
   const Panel({super.key, required this.child, this.padding = const EdgeInsets.all(16)});
   final Widget child;

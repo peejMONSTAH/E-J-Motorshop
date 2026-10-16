@@ -86,9 +86,20 @@ class _ProductsScreenState extends State<ProductsScreen> {
     final p = await db.findByBarcode(code.trim());
     if (!mounted) return;
     if (p == null) {
-      if (code.trim().isNotEmpty && _visible.isEmpty) {
-        showToast(context, 'No product with barcode "$code"', severity: InfoBarSeverity.warning);
+      final c = code.trim();
+      if (c.isEmpty || _visible.isNotEmpty) return;
+      if (!Session.isAdmin) {
+        showToast(context, 'No product with barcode "$c"', severity: InfoBarSeverity.warning);
+        return;
       }
+      final create = await confirm(context, 'New barcode',
+          'No product has barcode "$c". Create a new product with it?', action: 'Create product');
+      if (!create || !mounted) return;
+      _search.clear();
+      setState(() => _query = '');
+      _refreshGrid();
+      final id = await showProductDialog(context, barcode: c);
+      if (id != null) setState(() => _selectedId = id);
       return;
     }
     _search.clear();
@@ -512,9 +523,9 @@ Future<void> askLabelCopies(BuildContext context, Product p) async {
 }
 
 /// Returns the product id on save.
-Future<int?> showProductDialog(BuildContext context, {Product? existing}) async {
+Future<int?> showProductDialog(BuildContext context, {Product? existing, String? barcode}) async {
   final p = existing;
-  final generated = p == null ? await db.nextBarcode() : null;
+  final generated = p == null ? (barcode ?? await db.nextBarcode()) : null;
   final c = {
     'name': TextEditingController(text: p?.name),
     'sku': TextEditingController(text: p?.sku),

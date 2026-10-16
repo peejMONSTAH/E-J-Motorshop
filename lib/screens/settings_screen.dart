@@ -45,7 +45,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
         children: [
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(child: _shopCard()),
+            Expanded(child: Column(children: [_displayCard(), const SizedBox(height: 16), _shopCard()])),
             const SizedBox(width: 16),
             Expanded(child: Column(children: [_usersCard(), const SizedBox(height: 16), _backupCard()])),
           ]),
@@ -59,6 +59,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (sub != null) Text(sub, style: const TextStyle(color: kMuted, fontSize: 12)),
         const SizedBox(height: 12),
       ]);
+
+  Widget _displayCard() => Panel(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          _title('Display size', 'Auto makes text and buttons bigger on larger screens.'),
+          ValueListenableBuilder<String>(
+            valueListenable: Session.uiScale,
+            builder: (_, mode, _) => ComboBox<String>(
+              value: mode,
+              isExpanded: true,
+              items: const [
+                ComboBoxItem(value: 'auto', child: Text('Auto (fit screen)')),
+                ComboBoxItem(value: '1.0', child: Text('100%')),
+                ComboBoxItem(value: '1.15', child: Text('115%')),
+                ComboBoxItem(value: '1.3', child: Text('130%')),
+                ComboBoxItem(value: '1.5', child: Text('150%')),
+                ComboBoxItem(value: '1.75', child: Text('175%')),
+              ],
+              onChanged: (v) async {
+                if (v == null) return;
+                await db.saveSettings({'uiScale': v});
+                await Session.reload();
+              },
+            ),
+          ),
+        ]),
+      );
 
   Widget _shopCard() => Panel(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
