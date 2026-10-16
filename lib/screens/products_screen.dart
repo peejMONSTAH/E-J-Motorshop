@@ -24,22 +24,21 @@ class _ProductsScreenState extends State<ProductsScreen> {
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
   late final StreamSubscription<List<Product>> _sub;
-  TrinaGridStateManager? _grid;
 
   List<Product> _all = const [];
   String _query = '';
   bool _lowOnly = false;
   int? _selectedId;
 
-  Product? get _selected =>
-      _selectedId == null ? null : _all.where((p) => p.id == _selectedId).firstOrNull;
+  Product? get _selected => _selectedId == null
+      ? null
+      : _all.where((p) => p.id == _selectedId).firstOrNull;
 
   @override
   void initState() {
     super.initState();
     _sub = db.watchProducts().listen((items) {
       setState(() => _all = items);
-      _refreshGrid();
     });
   }
 
@@ -56,18 +55,21 @@ class _ProductsScreenState extends State<ProductsScreen> {
     return _all.where((p) {
       if (_lowOnly && statusOf(p) == StockStatus.ok) return false;
       if (q.isEmpty) return true;
-      return [p.name, p.sku, p.barcode, p.brand, p.compatibility, p.location]
-          .any((f) => f != null && f.toLowerCase().contains(q));
+      return [
+        p.name,
+        p.sku,
+        p.barcode,
+        p.brand,
+        p.compatibility,
+        p.location,
+      ].any((f) => f != null && f.toLowerCase().contains(q));
     }).toList();
   }
 
-  void _refreshGrid() {
-    final g = _grid;
-    if (g == null) return;
-    g.removeAllRows(notify: false);
-    g.appendRows([
-      for (final p in _visible)
-        TrinaRow(cells: {
+  List<TrinaRow> _rowsFor(List<Product> items) => [
+    for (final p in items)
+      TrinaRow(
+        cells: {
           'id': TrinaCell(value: p.id),
           'sku': TrinaCell(value: p.sku),
           'name': TrinaCell(value: p.name),
@@ -77,9 +79,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
           'qty': TrinaCell(value: p.quantity),
           'cost': TrinaCell(value: p.costPrice),
           'price': TrinaCell(value: p.sellPrice),
-        }),
-    ]);
-  }
+        },
+      ),
+  ];
 
   /// A USB scanner types the code then presses Enter.
   Future<void> _onSubmitted(String code) async {
@@ -89,15 +91,22 @@ class _ProductsScreenState extends State<ProductsScreen> {
       final c = code.trim();
       if (c.isEmpty || _visible.isNotEmpty) return;
       if (!Session.isAdmin) {
-        showToast(context, 'No product with barcode "$c"', severity: InfoBarSeverity.warning);
+        showToast(
+          context,
+          'No product with barcode "$c"',
+          severity: InfoBarSeverity.warning,
+        );
         return;
       }
-      final create = await confirm(context, 'New barcode',
-          'No product has barcode "$c". Create a new product with it?', action: 'Create product');
+      final create = await confirm(
+        context,
+        'New barcode',
+        'No product has barcode "$c". Create a new product with it?',
+        action: 'Create product',
+      );
       if (!create || !mounted) return;
       _search.clear();
       setState(() => _query = '');
-      _refreshGrid();
       final id = await showProductDialog(context, barcode: c);
       if (id != null) setState(() => _selectedId = id);
       return;
@@ -107,29 +116,34 @@ class _ProductsScreenState extends State<ProductsScreen> {
       _query = '';
       _selectedId = p.id;
     });
-    _refreshGrid();
   }
 
   List<TrinaColumn> get _columns {
     TrinaColumn money(String title, String field) => TrinaColumn(
-          title: title,
-          field: field,
-          width: 110,
-          type: TrinaColumnType.number(),
-          textAlign: TrinaColumnTextAlign.right,
-          titleTextAlign: TrinaColumnTextAlign.right,
-          enableContextMenu: false,
-          renderer: (c) => Text(peso.format(c.cell.value as num), textAlign: TextAlign.right),
-        );
+      title: title,
+      field: field,
+      width: 110,
+      type: TrinaColumnType.number(),
+      textAlign: TrinaColumnTextAlign.right,
+      titleTextAlign: TrinaColumnTextAlign.right,
+      enableContextMenu: false,
+      renderer: (c) =>
+          Text(peso.format(c.cell.value as num), textAlign: TextAlign.right),
+    );
     TrinaColumn text(String title, String field, double width) => TrinaColumn(
-          title: title,
-          field: field,
-          width: width,
-          type: TrinaColumnType.text(),
-          enableContextMenu: false,
-        );
+      title: title,
+      field: field,
+      width: width,
+      type: TrinaColumnType.text(),
+      enableContextMenu: false,
+    );
     return [
-      TrinaColumn(title: 'id', field: 'id', type: TrinaColumnType.number(), hide: true),
+      TrinaColumn(
+        title: 'id',
+        field: 'id',
+        type: TrinaColumnType.number(),
+        hide: true,
+      ),
       text('SKU', 'sku', 120),
       text('Name', 'name', 240),
       text('Brand', 'brand', 120),
@@ -142,14 +156,21 @@ class _ProductsScreenState extends State<ProductsScreen> {
         type: TrinaColumnType.number(),
         enableContextMenu: false,
         renderer: (c) {
-          final p = _all.where((x) => x.id == c.row.cells['id']!.value).firstOrNull;
-          return Row(children: [
-            SizedBox(
-              width: 36,
-              child: Text('${c.cell.value}', style: const TextStyle(fontWeight: FontWeight.w600)),
-            ),
-            if (p != null) StatusBadge(statusOf(p)),
-          ]);
+          final p = _all
+              .where((x) => x.id == c.row.cells['id']!.value)
+              .firstOrNull;
+          return Row(
+            children: [
+              SizedBox(
+                width: 36,
+                child: Text(
+                  '${c.cell.value}',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (p != null) StatusBadge(statusOf(p)),
+            ],
+          );
         },
       ),
       money('Cost', 'cost'),
@@ -169,125 +190,155 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
     return CallbackShortcuts(
       bindings: {
-        if (Session.isAdmin) const SingleActivator(LogicalKeyboardKey.f2): _newProduct,
-        const SingleActivator(LogicalKeyboardKey.keyF, control: true): _searchFocus.requestFocus,
-        const SingleActivator(LogicalKeyboardKey.escape): () => setState(() => _selectedId = null),
+        if (Session.isAdmin)
+          const SingleActivator(LogicalKeyboardKey.f2): _newProduct,
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+            _searchFocus.requestFocus,
+        const SingleActivator(LogicalKeyboardKey.escape): () =>
+            setState(() => _selectedId = null),
       },
       child: ScaffoldPage(
         header: PageHeader(
           title: const Text('Stock'),
-          commandBar: Row(mainAxisSize: MainAxisSize.min, children: [
-            ToggleSwitch(
-              checked: _lowOnly,
-              content: const Text('Low stock only'),
-              onChanged: (v) {
-                setState(() => _lowOnly = v);
-                _refreshGrid();
-              },
-            ),
-            const SizedBox(width: 16),
-            if (Session.isAdmin) FilledButton(
-              onPressed: _newProduct,
-              child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                Icon(FluentIcons.add, size: 12),
-                SizedBox(width: 8),
-                Text('New product  (F2)'),
-              ]),
-            ),
-          ]),
+          commandBar: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ToggleSwitch(
+                checked: _lowOnly,
+                content: const Text('Low stock only'),
+                onChanged: (v) {
+                  setState(() => _lowOnly = v);
+                },
+              ),
+              const SizedBox(width: 16),
+              if (Session.isAdmin)
+                FilledButton(
+                  onPressed: _newProduct,
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(FluentIcons.add, size: 12),
+                      SizedBox(width: 8),
+                      Text('New product  (F2)'),
+                    ],
+                  ),
+                ),
+            ],
+          ),
         ),
         content: Padding(
           padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Row(children: [
-              Expanded(
-                child: TextBox(
-                  controller: _search,
-                  focusNode: _searchFocus,
-                  autofocus: true,
-                  placeholder: 'Scan a barcode or search name, SKU, brand, model...  (Ctrl+F)',
-                  prefix: const Padding(
-                    padding: EdgeInsets.only(left: 10),
-                    child: Icon(FluentIcons.search, size: 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextBox(
+                      controller: _search,
+                      focusNode: _searchFocus,
+                      autofocus: true,
+                      placeholder:
+                          'Scan a barcode or search name, SKU, brand, model...  (Ctrl+F)',
+                      prefix: const Padding(
+                        padding: EdgeInsets.only(left: 10),
+                        child: Icon(FluentIcons.search, size: 14),
+                      ),
+                      onChanged: (v) {
+                        setState(() => _query = v.trim());
+                      },
+                      onSubmitted: _onSubmitted,
+                    ),
                   ),
-                  onChanged: (v) {
-                    setState(() => _query = v.trim());
-                    _refreshGrid();
-                  },
-                  onSubmitted: _onSubmitted,
-                ),
+                  const SizedBox(width: 16),
+                  Text(
+                    '${visible.length} of ${_all.length} products',
+                    style: const TextStyle(color: kMuted),
+                  ),
+                ],
               ),
-              const SizedBox(width: 16),
-              Text('${visible.length} of ${_all.length} products',
-                  style: const TextStyle(color: kMuted)),
-            ]),
-            const SizedBox(height: 12),
-            Expanded(
-              child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Expanded(
-                  child: Panel(
-                    padding: EdgeInsets.zero,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: m.Material(
-                        color: Colors.white,
-                        child: TrinaGrid(
-                          columns: _columns,
-                          rows: const [],
-                          mode: TrinaGridMode.selectWithOneTap,
-                          onLoaded: (e) {
-                            _grid = e.stateManager;
-                            _refreshGrid();
-                          },
-                          onSelected: (e) {
-                            final id = e.row?.cells['id']?.value as int?;
-                            if (id != null) setState(() => _selectedId = id);
-                          },
-                          noRowsWidget: const Center(
-                            child: Text('No products. Press F2 to add one.',
-                                style: TextStyle(color: kMuted)),
-                          ),
-                          configuration: TrinaGridConfiguration(
-                            style: TrinaGridStyleConfig(
-                              gridBorderColor: Colors.transparent,
-                              borderColor: kBorder,
-                              gridBackgroundColor: Colors.white,
-                              rowColor: Colors.white,
-                              activatedColor: const Color(0xFFFEF2F2),
-                              activatedBorderColor: Colors.transparent,
-                              inactivatedBorderColor: Colors.transparent,
-                              enableCellBorderVertical: false,
-                              enableColumnBorderVertical: false,
-                              enableRowHoverColor: true,
-                              rowHoveredColor: const Color(0xFFF4F4F5),
-                              rowHeight: 42,
-                              columnHeight: 40,
-                              iconColor: kMuted,
-                              columnTextStyle: const TextStyle(
-                                  fontSize: 12, fontWeight: FontWeight.w600, color: kMuted),
-                              cellTextStyle:
-                                  const TextStyle(fontSize: 13, color: Color(0xFF18181B)),
+              const SizedBox(height: 12),
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: Panel(
+                        padding: EdgeInsets.zero,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: m.Material(
+                            color: Colors.white,
+                            child: TrinaGrid(
+                              // A new key whenever the visible data changes rebuilds the grid
+                              // with fresh rows; the grid keeps its own row state otherwise.
+                              key: ValueKey(Object.hashAll(visible)),
+                              columns: _columns,
+                              rows: _rowsFor(visible),
+                              mode: TrinaGridMode.selectWithOneTap,
+                              onSelected: (e) {
+                                final id = e.row?.cells['id']?.value as int?;
+                                if (id != null)
+                                  setState(() => _selectedId = id);
+                              },
+                              noRowsWidget: const Center(
+                                child: Text(
+                                  'No products. Press F2 to add one.',
+                                  style: TextStyle(color: kMuted),
+                                ),
+                              ),
+                              configuration: TrinaGridConfiguration(
+                                // Stretch/shrink columns so they always fill the panel exactly.
+                                columnSize: const TrinaGridColumnSizeConfig(
+                                  autoSizeMode: TrinaAutoSizeMode.scale,
+                                ),
+                                style: TrinaGridStyleConfig(
+                                  gridBorderColor: Colors.transparent,
+                                  borderColor: kBorder,
+                                  gridBackgroundColor: Colors.white,
+                                  rowColor: Colors.white,
+                                  activatedColor: const Color(0xFFFEF2F2),
+                                  activatedBorderColor: Colors.transparent,
+                                  inactivatedBorderColor: Colors.transparent,
+                                  enableCellBorderVertical: false,
+                                  enableColumnBorderVertical: false,
+                                  enableRowHoverColor: true,
+                                  rowHoveredColor: const Color(0xFFF4F4F5),
+                                  rowHeight: 42,
+                                  columnHeight: 40,
+                                  iconColor: kMuted,
+                                  columnTextStyle: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: kMuted,
+                                  ),
+                                  cellTextStyle: const TextStyle(
+                                    fontSize: 13,
+                                    color: Color(0xFF18181B),
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
+                    if (selected != null) ...[
+                      const SizedBox(width: 16),
+                      SizedBox(
+                        width: 380,
+                        child: _DetailPanel(
+                          key: ValueKey(selected.id),
+                          product: selected,
+                          onClose: () => setState(() => _selectedId = null),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                if (selected != null) ...[
-                  const SizedBox(width: 16),
-                  SizedBox(
-                    width: 380,
-                    child: _DetailPanel(
-                      key: ValueKey(selected.id),
-                      product: selected,
-                      onClose: () => setState(() => _selectedId = null),
-                    ),
-                  ),
-                ],
-              ]),
-            ),
-          ]),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -304,20 +355,30 @@ class _DetailPanel extends StatefulWidget {
 }
 
 class _DetailPanelState extends State<_DetailPanel> {
-  static const _types = {'in': 'Stock in', 'adjust': 'Adjust', 'return': 'Return'};
+  static const _types = {
+    'in': 'Stock in',
+    'adjust': 'Adjust',
+    'return': 'Return',
+  };
   String _type = 'in';
   final _qty = TextEditingController();
-  late final _cost = TextEditingController(text: widget.product.costPrice.toStringAsFixed(2));
+  late final _cost = TextEditingController(
+    text: widget.product.costPrice.toStringAsFixed(2),
+  );
   final _note = TextEditingController();
-  final _dateFmt = DateFormat('MMM d, yyyy · h:mm a');
+  final _dateFmt = DateFormat('MMM d, yyyy Â· h:mm a');
 
   Future<void> _record() async {
     var n = int.tryParse(_qty.text.trim()) ?? 0;
     if (n == 0) return;
     if (_type != 'adjust') n = n.abs();
-    await db.moveStock(widget.product.id, _type, n,
-        unitCost: _type == 'in' ? double.tryParse(_cost.text) : null,
-        note: _note.text.trim().isEmpty ? null : _note.text.trim());
+    await db.moveStock(
+      widget.product.id,
+      _type,
+      n,
+      unitCost: _type == 'in' ? double.tryParse(_cost.text) : null,
+      note: _note.text.trim().isEmpty ? null : _note.text.trim(),
+    );
     _qty.clear();
     _note.clear();
     if (mounted) showToast(context, 'Stock updated');
@@ -327,191 +388,291 @@ class _DetailPanelState extends State<_DetailPanel> {
   Widget build(BuildContext context) {
     final p = widget.product;
     Widget fact(String label, String value) => Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(label, style: const TextStyle(fontSize: 12, color: kMuted)),
-            const SizedBox(height: 2),
-            Text(value.isEmpty ? '—' : value, style: const TextStyle(fontWeight: FontWeight.w500)),
-          ]),
-        );
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(fontSize: 12, color: kMuted)),
+          const SizedBox(height: 2),
+          Text(
+            value.isEmpty ? 'â€”' : value,
+            style: const TextStyle(fontWeight: FontWeight.w500),
+          ),
+        ],
+      ),
+    );
 
     return Panel(
       padding: EdgeInsets.zero,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 8, 12),
-          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(p.name, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 4),
-                Text('${p.sku}  ·  ${p.barcode}', style: const TextStyle(color: kMuted)),
-              ]),
-            ),
-            IconButton(icon: const Icon(FluentIcons.cancel, size: 12), onPressed: widget.onClose),
-          ]),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(children: [
-            Text('${p.quantity}',
-                style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700)),
-            const SizedBox(width: 6),
-            Text(p.unit, style: const TextStyle(color: kMuted)),
-            const SizedBox(width: 12),
-            StatusBadge(statusOf(p)),
-            const Spacer(),
-            if (Session.isAdmin) ...[
-              Button(
-                child: const Icon(FluentIcons.edit, size: 14),
-                onPressed: () => showProductDialog(context, existing: p),
-              ),
-              const SizedBox(width: 8),
-            ],
-            Button(
-              child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                Icon(FluentIcons.print, size: 14),
-                SizedBox(width: 6),
-                Text('Labels'),
-              ]),
-              onPressed: () => askLabelCopies(context, p),
-            ),
-          ]),
-        ),
-        const SizedBox(height: 16),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Column(children: [
-            Row(children: [
-              fact('Cost', peso.format(p.costPrice)),
-              fact('Price', peso.format(p.sellPrice)),
-              fact('Reorder at', '${p.reorderLevel}'),
-            ]),
-            const SizedBox(height: 12),
-            Row(children: [
-              fact('Brand', p.brand ?? ''),
-              fact('Location', p.location ?? ''),
-            ]),
-            const SizedBox(height: 12),
-            Row(children: [fact('Fits', p.compatibility ?? '')]),
-          ]),
-        ),
-        const SizedBox(height: 16),
-        const Divider(),
-        if (Session.isAdmin) Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const SectionLabel('Record movement'),
-            const SizedBox(height: 8),
-            Row(children: [
-              for (final e in _types.entries)
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: ToggleButton(
-                    checked: _type == e.key,
-                    onChanged: (_) => setState(() => _type = e.key),
-                    child: Text(e.value),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 8, 12),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        p.name,
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${p.sku}  Â·  ${p.barcode}',
+                        style: const TextStyle(color: kMuted),
+                      ),
+                    ],
                   ),
                 ),
-            ]),
-            const SizedBox(height: 10),
-            Row(children: [
-              Expanded(
-                child: TextBox(
-                  controller: _qty,
-                  placeholder: _type == 'adjust' ? '± qty, e.g. -2' : 'Qty',
-                  onSubmitted: (_) => _record(),
+                IconButton(
+                  icon: const Icon(FluentIcons.cancel, size: 12),
+                  onPressed: widget.onClose,
                 ),
-              ),
-              if (_type == 'in') ...[
-                const SizedBox(width: 8),
-                Expanded(
-                    child: TextBox(controller: _cost, prefix: const Text('  ₱'), placeholder: 'Cost')),
               ],
-            ]),
-            const SizedBox(height: 8),
-            TextBox(
-              controller: _note,
-              placeholder: _type == 'adjust' ? 'Reason (damaged, count...)' : 'Note / supplier',
-              onSubmitted: (_) => _record(),
             ),
-            const SizedBox(height: 10),
-            FilledButton(onPressed: _record, child: const Text('Save movement')),
-          ]),
-        ),
-        const Divider(),
-        const Padding(
-          padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
-          child: SectionLabel('History'),
-        ),
-        Expanded(
-          child: StreamBuilder<List<StockMovement>>(
-            stream: db.watchMovements(p.id),
-            builder: (_, snap) {
-              final moves = snap.data ?? const <StockMovement>[];
-              if (moves.isEmpty) {
-                return const Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Text('No movements yet.', style: TextStyle(color: kMuted)),
-                );
-              }
-              return ListView.builder(
-                itemCount: moves.length,
-                itemBuilder: (_, i) {
-                  final mv = moves[i];
-                  final up = mv.change > 0;
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-                    child: Row(children: [
-                      SizedBox(
-                        width: 44,
-                        child: Text(up ? '+${mv.change}' : '${mv.change}',
-                            style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                color: up ? const Color(0xFF15803D) : const Color(0xFFB91C1C))),
-                      ),
-                      Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(_types[mv.type] ?? mv.type,
-                              style: const TextStyle(fontWeight: FontWeight.w500)),
-                          if (mv.note != null)
-                            Text(mv.note!, style: const TextStyle(fontSize: 12, color: kMuted)),
-                        ]),
-                      ),
-                      Text(_dateFmt.format(mv.createdAt),
-                          style: const TextStyle(fontSize: 12, color: kMuted)),
-                    ]),
-                  );
-                },
-              );
-            },
           ),
-        ),
-      ]),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Text(
+                  '${p.quantity}',
+                  style: const TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(p.unit, style: const TextStyle(color: kMuted)),
+                const SizedBox(width: 12),
+                StatusBadge(statusOf(p)),
+                const Spacer(),
+                if (Session.isAdmin) ...[
+                  Button(
+                    child: const Icon(FluentIcons.edit, size: 14),
+                    onPressed: () => showProductDialog(context, existing: p),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Button(
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(FluentIcons.print, size: 14),
+                      SizedBox(width: 6),
+                      Text('Labels'),
+                    ],
+                  ),
+                  onPressed: () => askLabelCopies(context, p),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    fact('Cost', peso.format(p.costPrice)),
+                    fact('Price', peso.format(p.sellPrice)),
+                    fact('Reorder at', '${p.reorderLevel}'),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    fact('Brand', p.brand ?? ''),
+                    fact('Location', p.location ?? ''),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(children: [fact('Fits', p.compatibility ?? '')]),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Divider(),
+          if (Session.isAdmin)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SectionLabel('Record movement'),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      for (final e in _types.entries)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ToggleButton(
+                            checked: _type == e.key,
+                            onChanged: (_) => setState(() => _type = e.key),
+                            child: Text(e.value),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextBox(
+                          controller: _qty,
+                          placeholder: _type == 'adjust'
+                              ? 'Â± qty, e.g. -2'
+                              : 'Qty',
+                          onSubmitted: (_) => _record(),
+                        ),
+                      ),
+                      if (_type == 'in') ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextBox(
+                            controller: _cost,
+                            prefix: const Text('  â‚±'),
+                            placeholder: 'Cost',
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextBox(
+                    controller: _note,
+                    placeholder: _type == 'adjust'
+                        ? 'Reason (damaged, count...)'
+                        : 'Note / supplier',
+                    onSubmitted: (_) => _record(),
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton(
+                    onPressed: _record,
+                    child: const Text('Save movement'),
+                  ),
+                ],
+              ),
+            ),
+          const Divider(),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
+            child: SectionLabel('History'),
+          ),
+          Expanded(
+            child: StreamBuilder<List<StockMovement>>(
+              stream: db.watchMovements(p.id),
+              builder: (_, snap) {
+                final moves = snap.data ?? const <StockMovement>[];
+                if (moves.isEmpty) {
+                  return const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Text(
+                      'No movements yet.',
+                      style: TextStyle(color: kMuted),
+                    ),
+                  );
+                }
+                return ListView.builder(
+                  itemCount: moves.length,
+                  itemBuilder: (_, i) {
+                    final mv = moves[i];
+                    final up = mv.change > 0;
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 7,
+                      ),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 44,
+                            child: Text(
+                              up ? '+${mv.change}' : '${mv.change}',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: up
+                                    ? const Color(0xFF15803D)
+                                    : const Color(0xFFB91C1C),
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _types[mv.type] ?? mv.type,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                                if (mv.note != null)
+                                  Text(
+                                    mv.note!,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: kMuted,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          Text(
+                            _dateFmt.format(mv.createdAt),
+                            style: const TextStyle(fontSize: 12, color: kMuted),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
 
 Future<void> askLabelCopies(BuildContext context, Product p) async {
-  final ctrl = TextEditingController(text: '${p.quantity > 0 ? p.quantity : 1}');
+  final ctrl = TextEditingController(
+    text: '${p.quantity > 0 ? p.quantity : 1}',
+  );
   final copies = await showDialog<int>(
     context: context,
     builder: (ctx) => ContentDialog(
       title: const Text('Print labels'),
-      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(p.name),
-        const SizedBox(height: 12),
-        InfoLabel(
-          label: 'Number of labels',
-          child: TextBox(
-            controller: ctrl,
-            autofocus: true,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            onSubmitted: (_) => Navigator.pop(ctx, int.tryParse(ctrl.text)),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(p.name),
+          const SizedBox(height: 12),
+          InfoLabel(
+            label: 'Number of labels',
+            child: TextBox(
+              controller: ctrl,
+              autofocus: true,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              onSubmitted: (_) => Navigator.pop(ctx, int.tryParse(ctrl.text)),
+            ),
           ),
-        ),
-      ]),
+        ],
+      ),
       actions: [
-        Button(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+        Button(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Cancel'),
+        ),
         FilledButton(
           onPressed: () => Navigator.pop(ctx, int.tryParse(ctrl.text)),
           child: const Text('Print'),
@@ -523,7 +684,11 @@ Future<void> askLabelCopies(BuildContext context, Product p) async {
 }
 
 /// Returns the product id on save.
-Future<int?> showProductDialog(BuildContext context, {Product? existing, String? barcode}) async {
+Future<int?> showProductDialog(
+  BuildContext context, {
+  Product? existing,
+  String? barcode,
+}) async {
   final p = existing;
   final generated = p == null ? (barcode ?? await db.nextBarcode()) : null;
   final c = {
@@ -544,81 +709,120 @@ Future<int?> showProductDialog(BuildContext context, {Product? existing, String?
   String? error;
   return showDialog<int>(
     context: context,
-    builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) {
-      Widget field(String key, String label, {String? hint, double width = 280}) => SizedBox(
-            width: width,
-            child: InfoLabel(
-              label: label,
-              child: TextBox(controller: c[key], placeholder: hint),
-            ),
-          );
-
-      Future<void> save() async {
-        String? opt(String k) => c[k]!.text.trim().isEmpty ? null : c[k]!.text.trim();
-        if (opt('name') == null || opt('sku') == null || opt('barcode') == null) {
-          setLocal(() => error = 'Name, SKU and barcode are required.');
-          return;
-        }
-        final data = ProductsCompanion(
-          name: Value(opt('name')!),
-          sku: Value(opt('sku')!),
-          barcode: Value(opt('barcode')!),
-          brand: Value(opt('brand')),
-          compatibility: Value(opt('fits')),
-          unit: Value(opt('unit') ?? 'pc'),
-          costPrice: Value(double.tryParse(c['cost']!.text) ?? 0),
-          sellPrice: Value(double.tryParse(c['price']!.text) ?? 0),
-          reorderLevel: Value(int.tryParse(c['reorder']!.text) ?? 5),
-          location: Value(opt('location')),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setLocal) {
+        Widget field(
+          String key,
+          String label, {
+          String? hint,
+          double width = 280,
+        }) => SizedBox(
+          width: width,
+          child: InfoLabel(
+            label: label,
+            child: TextBox(controller: c[key], placeholder: hint),
+          ),
         );
-        try {
-          int id;
-          if (p == null) {
-            id = await db.into(db.products).insert(data);
-            final qty = int.tryParse(c['opening']!.text) ?? 0;
-            if (qty != 0) {
-              await db.moveStock(id, 'in', qty,
-                  unitCost: double.tryParse(c['cost']!.text), note: 'Opening stock');
-            }
-          } else {
-            id = p.id;
-            await (db.update(db.products)..where((t) => t.id.equals(id))).write(data);
-          }
-          if (ctx.mounted) Navigator.pop(ctx, id);
-        } catch (_) {
-          setLocal(() => error = 'That SKU or barcode is already used by another product.');
-        }
-      }
 
-      return ContentDialog(
-        constraints: const BoxConstraints(maxWidth: 660),
-        title: Text(p == null ? 'New product' : 'Edit product'),
-        content: SingleChildScrollView(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            if (error != null) ...[
-              InfoBar(title: Text(error!), severity: InfoBarSeverity.error),
-              const SizedBox(height: 12),
-            ],
-            Wrap(spacing: 16, runSpacing: 12, children: [
-              field('name', 'Name', hint: 'e.g. Brake pad, front', width: 576),
-              field('sku', 'SKU', hint: 'e.g. BP-CLK125-F'),
-              field('barcode', 'Barcode', hint: 'Scan supplier code or keep generated'),
-              field('brand', 'Brand'),
-              field('fits', 'Fits models', hint: 'Click 125, Mio i 125'),
-              field('cost', 'Cost price (₱)', width: 132),
-              field('price', 'Selling price (₱)', width: 132),
-              field('unit', 'Unit', hint: 'pc, set, L', width: 132),
-              field('reorder', 'Reorder at', width: 132),
-              field('location', 'Location', hint: 'Shelf / bin'),
-              if (p == null) field('opening', 'Opening stock'),
-            ]),
-          ]),
-        ),
-        actions: [
-          Button(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(onPressed: save, child: const Text('Save')),
-        ],
-      );
-    }),
+        Future<void> save() async {
+          String? opt(String k) =>
+              c[k]!.text.trim().isEmpty ? null : c[k]!.text.trim();
+          if (opt('name') == null ||
+              opt('sku') == null ||
+              opt('barcode') == null) {
+            setLocal(() => error = 'Name, SKU and barcode are required.');
+            return;
+          }
+          final data = ProductsCompanion(
+            name: Value(opt('name')!),
+            sku: Value(opt('sku')!),
+            barcode: Value(opt('barcode')!),
+            brand: Value(opt('brand')),
+            compatibility: Value(opt('fits')),
+            unit: Value(opt('unit') ?? 'pc'),
+            costPrice: Value(double.tryParse(c['cost']!.text) ?? 0),
+            sellPrice: Value(double.tryParse(c['price']!.text) ?? 0),
+            reorderLevel: Value(int.tryParse(c['reorder']!.text) ?? 5),
+            location: Value(opt('location')),
+          );
+          try {
+            int id;
+            if (p == null) {
+              id = await db.into(db.products).insert(data);
+              final qty = int.tryParse(c['opening']!.text) ?? 0;
+              if (qty != 0) {
+                await db.moveStock(
+                  id,
+                  'in',
+                  qty,
+                  unitCost: double.tryParse(c['cost']!.text),
+                  note: 'Opening stock',
+                );
+              }
+            } else {
+              id = p.id;
+              await (db.update(
+                db.products,
+              )..where((t) => t.id.equals(id))).write(data);
+            }
+            if (ctx.mounted) Navigator.pop(ctx, id);
+          } catch (_) {
+            setLocal(
+              () => error =
+                  'That SKU or barcode is already used by another product.',
+            );
+          }
+        }
+
+        return ContentDialog(
+          constraints: const BoxConstraints(maxWidth: 660),
+          title: Text(p == null ? 'New product' : 'Edit product'),
+          content: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (error != null) ...[
+                  InfoBar(title: Text(error!), severity: InfoBarSeverity.error),
+                  const SizedBox(height: 12),
+                ],
+                Wrap(
+                  spacing: 16,
+                  runSpacing: 12,
+                  children: [
+                    field(
+                      'name',
+                      'Name',
+                      hint: 'e.g. Brake pad, front',
+                      width: 576,
+                    ),
+                    field('sku', 'SKU', hint: 'e.g. BP-CLK125-F'),
+                    field(
+                      'barcode',
+                      'Barcode',
+                      hint: 'Scan supplier code or keep generated',
+                    ),
+                    field('brand', 'Brand'),
+                    field('fits', 'Fits models', hint: 'Click 125, Mio i 125'),
+                    field('cost', 'Cost price (â‚±)', width: 132),
+                    field('price', 'Selling price (â‚±)', width: 132),
+                    field('unit', 'Unit', hint: 'pc, set, L', width: 132),
+                    field('reorder', 'Reorder at', width: 132),
+                    field('location', 'Location', hint: 'Shelf / bin'),
+                    if (p == null) field('opening', 'Opening stock'),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            Button(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(onPressed: save, child: const Text('Save')),
+          ],
+        );
+      },
+    ),
   );
 }

@@ -16,17 +16,19 @@ class UiScaler extends StatelessWidget {
   final String mode;
   final Widget child;
 
-  static double factorFor(String mode, double width) {
+  static double factorFor(String mode, double width, double height) {
     final fixed = double.tryParse(mode);
     if (fixed != null) return fixed.clamp(0.8, 2.0);
-    // 1280 px wide -> 1.15, 1920 -> ~1.5, capped at 1.8.
-    return (width / 1280 * 1.15).clamp(1.1, 1.8);
+    // Grow with the window, but never so much that a 1280x760 layout no longer fits.
+    final byWidth = width / 1280;
+    final byHeight = height / 760;
+    return (byWidth < byHeight ? byWidth : byHeight).clamp(1.0, 1.6);
   }
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, box) {
-      final f = factorFor(mode, box.maxWidth);
+      final f = factorFor(mode, box.maxWidth, box.maxHeight);
       final size = Size(box.maxWidth / f, box.maxHeight / f);
       final mq = MediaQuery.of(context);
       return ClipRect(
