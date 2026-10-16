@@ -3,6 +3,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'data/database.dart';
 import 'screens/dashboard_screen.dart';
+import 'screens/pos_screen.dart';
 import 'screens/products_screen.dart';
 
 late final AppDatabase db;
@@ -81,7 +82,7 @@ class _HomeShellState extends State<HomeShell> {
           PaneItem(
             icon: const Icon(FluentIcons.shopping_cart),
             title: const Text('Point of Sale'),
-            body: const _ComingSoon('Point of Sale'),
+            body: const PosScreen(),
           ),
           PaneItem(
             icon: const Icon(FluentIcons.invoice),

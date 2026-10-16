@@ -45,12 +45,115 @@ class StockMovements extends Table {
   DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
 }
 
-@DriftDatabase(tables: [Categories, Suppliers, Products, StockMovements])
+class Sales extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get receiptNo => text().unique()();
+  TextColumn get customerName => text().nullable()();
+  RealColumn get subtotal => real()();
+  RealColumn get discount => real().withDefault(const Constant(0))();
+  RealColumn get total => real()();
+  TextColumn get paymentMethod => text()(); // cash | card | gcash
+  RealColumn get amountPaid => real()();
+  RealColumn get changeGiven => real().withDefault(const Constant(0))();
+  DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
+}
+
+class SaleItems extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get saleId => integer().references(Sales, #id)();
+  IntColumn get productId => integer().references(Products, #id)();
+  TextColumn get name => text()(); // copied so old receipts stay correct
+  IntColumn get qty => integer()();
+  RealColumn get unitPrice => real()();
+  RealColumn get unitCost => real()();
+}
+
+class CartLine {
+  CartLine(this.product, this.qty);
+  final Product product;
+  int qty;
+  double get total => product.sellPrice * qty;
+}
+
+@DriftDatabase(tables: [Categories, Suppliers, Products, StockMovements, Sales, SaleItems])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'motorshop'));
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+        onCreate: (m) => m.createAll(),
+        onUpgrade: (m, from, to) async {
+          if (from < 2) {
+            await m.createTable(sales);
+            await m.createTable(saleItems);
+          }
+        },
+      );
+
+  Future<List<Product>> allProducts() =>
+      (select(products)..where((p) => p.active.equals(true))).get();
+
+  /// Saves the sale, its items and lowers stock in one transaction.
+  Future<Sale> checkout({
+    required List<CartLine> cart,
+    required double discount,
+    required String paymentMethod,
+    required double amountPaid,
+    String? customerName,
+  }) {
+    return transaction(() async {
+      final subtotal = cart.fold<double>(0, (s, l) => s + l.total);
+      final total = subtotal - discount;
+      final now = DateTime.now();
+      final countToday = await (selectOnly(sales)
+            ..addColumns([sales.id.count()])
+            ..where(sales.createdAt.isBiggerOrEqualValue(DateTime(now.year, now.month, now.day))))
+          .map((r) => r.read(sales.id.count()) ?? 0)
+          .getSingle();
+      final receiptNo =
+          '${now.year % 100}${_two(now.month)}${_two(now.day)}-${(countToday + 1).toString().padLeft(4, '0')}';
+
+      final saleId = await into(sales).insert(SalesCompanion.insert(
+        receiptNo: receiptNo,
+        customerName: Value(customerName),
+        subtotal: subtotal,
+        discount: Value(discount),
+        total: total,
+        paymentMethod: paymentMethod,
+        amountPaid: amountPaid,
+        changeGiven: Value(paymentMethod == 'cash' ? amountPaid - total : 0),
+      ));
+
+      for (final l in cart) {
+        await into(saleItems).insert(SaleItemsCompanion.insert(
+          saleId: saleId,
+          productId: l.product.id,
+          name: l.product.name,
+          qty: l.qty,
+          unitPrice: l.product.sellPrice,
+          unitCost: l.product.costPrice,
+        ));
+        await moveStock(l.product.id, 'sale', -l.qty, note: 'Receipt $receiptNo');
+      }
+      return (select(sales)..where((s) => s.id.equals(saleId))).getSingle();
+    });
+  }
+
+  Future<List<SaleItem>> itemsOf(int saleId) =>
+      (select(saleItems)..where((i) => i.saleId.equals(saleId))).get();
+
+  Stream<List<Sale>> watchTodaySales() {
+    final now = DateTime.now();
+    return (select(sales)
+          ..where((s) => s.createdAt.isBiggerOrEqualValue(DateTime(now.year, now.month, now.day)))
+          ..orderBy([(s) => OrderingTerm.desc(s.createdAt)]))
+        .watch();
+  }
+
+  static String _two(int n) => n.toString().padLeft(2, '0');
 
   Stream<List<Product>> watchProducts({String query = '', bool lowStockOnly = false}) {
     final q = select(products)..where((p) => p.active.equals(true));
