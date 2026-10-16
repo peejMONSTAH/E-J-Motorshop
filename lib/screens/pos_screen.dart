@@ -7,6 +7,7 @@ import '../data/database.dart';
 import '../main.dart';
 import '../services/labels.dart';
 import '../services/receipt.dart';
+import '../services/session.dart';
 import 'ui.dart';
 
 class PosScreen extends StatefulWidget {
@@ -114,6 +115,7 @@ class _PosScreenState extends State<PosScreen> {
         paymentMethod: _method,
         amountPaid: _paidValue,
         customerName: _customer.text.trim().isEmpty ? null : _customer.text.trim(),
+        cashier: Session.user?.name,
       );
       if (!mounted) return;
       _clear();
@@ -146,6 +148,14 @@ class _PosScreenState extends State<PosScreen> {
           Button(
             child: const Text('Print receipt'),
             onPressed: () async => printReceipt(sale, await db.itemsOf(sale.id)),
+          ),
+          Button(
+            child: const Text('Make invoice'),
+            onPressed: () async {
+              final inv = await db.invoiceFromSale(sale);
+              final c = await (db.select(db.customers)..where((t) => t.id.equals(inv.customerId))).getSingle();
+              await printInvoice(inv, c, await db.invoiceItemsOf(inv.id));
+            },
           ),
           FilledButton(autofocus: true, onPressed: () => Navigator.pop(ctx), child: const Text('New sale')),
         ],

@@ -53,6 +53,105 @@ class StatusBadge extends StatelessWidget {
   }
 }
 
+class Pill extends StatelessWidget {
+  const Pill(this.label, this.tone, {super.key});
+  final String label;
+  final Tone tone;
+
+  @override
+  Widget build(BuildContext context) {
+    final (fg, bg) = switch (tone) {
+      Tone.good => (const Color(0xFF15803D), const Color(0xFFDCFCE7)),
+      Tone.warn => (const Color(0xFFB45309), const Color(0xFFFEF3C7)),
+      Tone.bad => (const Color(0xFFB91C1C), const Color(0xFFFEE2E2)),
+      Tone.info => (const Color(0xFF1D4ED8), const Color(0xFFDBEAFE)),
+      Tone.neutral => (kMuted, const Color(0xFFF4F4F5)),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(10)),
+      child: Text(label, style: TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.w600)),
+    );
+  }
+}
+
+enum Tone { good, warn, bad, info, neutral }
+
+Pill invoiceStatusPill(String status, {bool overdue = false}) => switch (status) {
+      'paid' => const Pill('Paid', Tone.good),
+      'partial' => Pill(overdue ? 'Partial · overdue' : 'Partial', overdue ? Tone.bad : Tone.warn),
+      'void' => const Pill('Void', Tone.neutral),
+      _ => Pill(overdue ? 'Overdue' : 'Unpaid', overdue ? Tone.bad : Tone.warn),
+    };
+
+Pill poStatusPill(String status) => switch (status) {
+      'ordered' => const Pill('Ordered', Tone.info),
+      'received' => const Pill('Received', Tone.good),
+      'cancelled' => const Pill('Cancelled', Tone.neutral),
+      _ => const Pill('Draft', Tone.neutral),
+    };
+
+/// Page body with a list on the left and an optional detail panel on the right.
+class MasterDetail extends StatelessWidget {
+  const MasterDetail({super.key, required this.master, this.detail, this.detailWidth = 400});
+  final Widget master;
+  final Widget? detail;
+  final double detailWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Expanded(child: master),
+      if (detail != null) ...[
+        const SizedBox(width: 16),
+        SizedBox(width: detailWidth, child: detail),
+      ],
+    ]);
+  }
+}
+
+/// A clickable list row inside a [Panel].
+class ListRow extends StatelessWidget {
+  const ListRow({super.key, required this.child, this.selected = false, this.onTap});
+  final Widget child;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return HoverButton(
+      onPressed: onTap,
+      builder: (context, states) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+        decoration: BoxDecoration(
+          color: selected
+              ? const Color(0xFFFEF2F2)
+              : states.isHovered
+                  ? const Color(0xFFF4F4F5)
+                  : Colors.transparent,
+          border: const Border(bottom: BorderSide(color: kBorder)),
+        ),
+        child: child,
+      ),
+    );
+  }
+}
+
+Future<bool> confirm(BuildContext context, String title, String message, {String action = 'Confirm'}) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => ContentDialog(
+      title: Text(title),
+      content: Text(message),
+      actions: [
+        Button(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(action)),
+      ],
+    ),
+  );
+  return ok ?? false;
+}
+
 class SectionLabel extends StatelessWidget {
   const SectionLabel(this.text, {super.key});
   final String text;

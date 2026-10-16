@@ -1,0 +1,25 @@
+import '../data/database.dart';
+import '../main.dart';
+
+/// Logged-in user and shop settings, loaded once and shared by all screens.
+class Session {
+  static User? user;
+  static Map<String, String> settings = {};
+
+  static bool get isAdmin => user?.role == 'admin';
+
+  static String get shopName => _s('shopName', 'MOTORSHOP');
+  static String get shopAddress => _s('shopAddress', '');
+  static String get shopPhone => _s('shopPhone', '');
+  static String get shopTin => _s('shopTin', '');
+  static String get receiptFooter => _s('receiptFooter', 'Thank you! Ride safe.');
+  static double get vatRate => double.tryParse(_s('vatRate', '0')) ?? 0;
+  static int get invoiceTermsDays => int.tryParse(_s('termsDays', '30')) ?? 30;
+
+  static String _s(String k, String fallback) {
+    final v = settings[k]?.trim();
+    return v == null || v.isEmpty ? fallback : v;
+  }
+
+  static Future<void> reload() async => settings = await db.allSettings();
+}

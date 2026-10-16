@@ -31,7 +31,15 @@ class DashboardScreen extends StatelessWidget {
                 const SizedBox(width: 16),
                 _Stat('Stock value (cost)', peso.format(costValue), FluentIcons.money),
                 const SizedBox(width: 16),
-                _Stat('Stock value (retail)', peso.format(retailValue), FluentIcons.line_chart),
+                StreamBuilder<List<Sale>>(
+                  stream: db.watchTodaySales(),
+                  builder: (_, s) => _Stat(
+                    "Today's POS sales",
+                    peso.format((s.data ?? const <Sale>[]).fold<double>(0, (a, b) => a + b.total)),
+                    FluentIcons.shopping_cart,
+                    sub: '${s.data?.length ?? 0} receipts · retail stock ${peso.format(retailValue)}',
+                  ),
+                ),
                 const SizedBox(width: 16),
                 _Stat('Low / out of stock', '${low.length - out} / $out', FluentIcons.warning,
                     alert: low.isNotEmpty),
@@ -83,11 +91,12 @@ class DashboardScreen extends StatelessWidget {
 }
 
 class _Stat extends StatelessWidget {
-  const _Stat(this.label, this.value, this.icon, {this.alert = false});
+  const _Stat(this.label, this.value, this.icon, {this.alert = false, this.sub});
   final String label;
   final String value;
   final IconData icon;
   final bool alert;
+  final String? sub;
 
   @override
   Widget build(BuildContext context) {
@@ -111,6 +120,8 @@ class _Stat extends StatelessWidget {
               Text(value,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+              if (sub != null)
+                Text(sub!, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted, fontSize: 11)),
             ]),
           ),
         ]),

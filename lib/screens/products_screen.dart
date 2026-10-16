@@ -10,6 +10,7 @@ import 'package:trina_grid/trina_grid.dart';
 import '../data/database.dart';
 import '../main.dart';
 import '../services/labels.dart';
+import '../services/session.dart';
 import 'ui.dart';
 
 class ProductsScreen extends StatefulWidget {
@@ -157,7 +158,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.f2): _newProduct,
+        if (Session.isAdmin) const SingleActivator(LogicalKeyboardKey.f2): _newProduct,
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): _searchFocus.requestFocus,
         const SingleActivator(LogicalKeyboardKey.escape): () => setState(() => _selectedId = null),
       },
@@ -174,7 +175,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
               },
             ),
             const SizedBox(width: 16),
-            FilledButton(
+            if (Session.isAdmin) FilledButton(
               onPressed: _newProduct,
               child: const Row(mainAxisSize: MainAxisSize.min, children: [
                 Icon(FluentIcons.add, size: 12),
@@ -348,11 +349,13 @@ class _DetailPanelState extends State<_DetailPanel> {
             const SizedBox(width: 12),
             StatusBadge(statusOf(p)),
             const Spacer(),
-            Button(
-              child: const Icon(FluentIcons.edit, size: 14),
-              onPressed: () => showProductDialog(context, existing: p),
-            ),
-            const SizedBox(width: 8),
+            if (Session.isAdmin) ...[
+              Button(
+                child: const Icon(FluentIcons.edit, size: 14),
+                onPressed: () => showProductDialog(context, existing: p),
+              ),
+              const SizedBox(width: 8),
+            ],
             Button(
               child: const Row(mainAxisSize: MainAxisSize.min, children: [
                 Icon(FluentIcons.print, size: 14),
@@ -383,7 +386,7 @@ class _DetailPanelState extends State<_DetailPanel> {
         ),
         const SizedBox(height: 16),
         const Divider(),
-        Padding(
+        if (Session.isAdmin) Padding(
           padding: const EdgeInsets.all(16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             const SectionLabel('Record movement'),

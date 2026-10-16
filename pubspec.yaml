@@ -44,6 +44,8 @@ dependencies:
   fluent_ui: ^4.16.1
   trina_grid: ^2.2.1
   window_manager: ^0.5.2
+  crypto: ^3.0.7
+  path: ^1.9.1
 
 dev_dependencies:
   flutter_test:
