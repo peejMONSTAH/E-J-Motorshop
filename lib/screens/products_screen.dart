@@ -122,18 +122,30 @@ class _ProductsScreenState extends State<ProductsScreen> {
     TrinaColumn money(String title, String field) => TrinaColumn(
       title: title,
       field: field,
-      width: 110,
+      width: 130,
       type: TrinaColumnType.number(),
       textAlign: TrinaColumnTextAlign.right,
       titleTextAlign: TrinaColumnTextAlign.right,
       enableContextMenu: false,
-      renderer: (c) =>
-          Text(peso.format(c.cell.value as num), textAlign: TextAlign.right),
+      // Never wrap: shrink the text a little instead if the column is narrow.
+      renderer: (c) => FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerRight,
+        child: Text(peso.format(c.cell.value as num), maxLines: 1),
+      ),
     );
-    TrinaColumn text(String title, String field, double width) => TrinaColumn(
+    // Fits and Location are hidden while the detail panel is open, to give the rest room.
+    final compact = _selectedId != null;
+    TrinaColumn text(
+      String title,
+      String field,
+      double width, {
+      bool hide = false,
+    }) => TrinaColumn(
       title: title,
       field: field,
       width: width,
+      hide: hide,
       type: TrinaColumnType.text(),
       enableContextMenu: false,
     );
@@ -144,32 +156,37 @@ class _ProductsScreenState extends State<ProductsScreen> {
         type: TrinaColumnType.number(),
         hide: true,
       ),
-      text('SKU', 'sku', 120),
-      text('Name', 'name', 240),
-      text('Brand', 'brand', 120),
-      text('Fits', 'fits', 200),
-      text('Location', 'location', 100),
+      text('SKU', 'sku', 110),
+      text('Name', 'name', 230),
+      text('Brand', 'brand', 100),
+      text('Fits', 'fits', 170, hide: compact),
+      text('Location', 'location', 90, hide: compact),
       TrinaColumn(
         title: 'Qty',
         field: 'qty',
-        width: 130,
+        width: 150,
         type: TrinaColumnType.number(),
         enableContextMenu: false,
         renderer: (c) {
           final p = _all
               .where((x) => x.id == c.row.cells['id']!.value)
               .firstOrNull;
-          return Row(
-            children: [
-              SizedBox(
-                width: 36,
-                child: Text(
-                  '${c.cell.value}',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+          return FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 36,
+                  child: Text(
+                    '${c.cell.value}',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
                 ),
-              ),
-              if (p != null) StatusBadge(statusOf(p)),
-            ],
+                if (p != null) StatusBadge(statusOf(p)),
+              ],
+            ),
           );
         },
       ),
@@ -272,7 +289,12 @@ class _ProductsScreenState extends State<ProductsScreen> {
                             child: TrinaGrid(
                               // A new key whenever the visible data changes rebuilds the grid
                               // with fresh rows; the grid keeps its own row state otherwise.
-                              key: ValueKey(Object.hashAll(visible)),
+                              key: ValueKey(
+                                Object.hash(
+                                  Object.hashAll(visible),
+                                  selected != null,
+                                ),
+                              ),
                               columns: _columns,
                               rows: _rowsFor(visible),
                               mode: TrinaGridMode.selectWithOneTap,
@@ -306,6 +328,12 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                   rowHoveredColor: const Color(0xFFF4F4F5),
                                   rowHeight: 42,
                                   columnHeight: 40,
+                                  // Thin divider instead of the default "< >" resize glyph.
+                                  columnResizeWidget: Container(
+                                    width: 1,
+                                    height: 16,
+                                    color: kBorder,
+                                  ),
                                   iconColor: kMuted,
                                   columnTextStyle: const TextStyle(
                                     fontSize: 12,
@@ -366,7 +394,7 @@ class _DetailPanelState extends State<_DetailPanel> {
     text: widget.product.costPrice.toStringAsFixed(2),
   );
   final _note = TextEditingController();
-  final _dateFmt = DateFormat('MMM d, yyyy Â· h:mm a');
+  final _dateFmt = DateFormat('MMM d, yyyy · h:mm a');
 
   Future<void> _record() async {
     var n = int.tryParse(_qty.text.trim()) ?? 0;
@@ -394,7 +422,7 @@ class _DetailPanelState extends State<_DetailPanel> {
           Text(label, style: const TextStyle(fontSize: 12, color: kMuted)),
           const SizedBox(height: 2),
           Text(
-            value.isEmpty ? 'â€”' : value,
+            value.isEmpty ? '—' : value,
             style: const TextStyle(fontWeight: FontWeight.w500),
           ),
         ],
@@ -424,7 +452,7 @@ class _DetailPanelState extends State<_DetailPanel> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${p.sku}  Â·  ${p.barcode}',
+                        '${p.sku}  ·  ${p.barcode}',
                         style: const TextStyle(color: kMuted),
                       ),
                     ],
@@ -528,7 +556,7 @@ class _DetailPanelState extends State<_DetailPanel> {
                         child: TextBox(
                           controller: _qty,
                           placeholder: _type == 'adjust'
-                              ? 'Â± qty, e.g. -2'
+                              ? '± qty, e.g. -2'
                               : 'Qty',
                           onSubmitted: (_) => _record(),
                         ),
@@ -538,7 +566,7 @@ class _DetailPanelState extends State<_DetailPanel> {
                         Expanded(
                           child: TextBox(
                             controller: _cost,
-                            prefix: const Text('  â‚±'),
+                            prefix: const Text('  ₱'),
                             placeholder: 'Cost',
                           ),
                         ),
@@ -803,8 +831,8 @@ Future<int?> showProductDialog(
                     ),
                     field('brand', 'Brand'),
                     field('fits', 'Fits models', hint: 'Click 125, Mio i 125'),
-                    field('cost', 'Cost price (â‚±)', width: 132),
-                    field('price', 'Selling price (â‚±)', width: 132),
+                    field('cost', 'Cost price (₱)', width: 132),
+                    field('price', 'Selling price (₱)', width: 132),
                     field('unit', 'Unit', hint: 'pc, set, L', width: 132),
                     field('reorder', 'Reorder at', width: 132),
                     field('location', 'Location', hint: 'Shelf / bin'),
