@@ -27,8 +27,10 @@ class Products extends Table {
   TextColumn get barcode => text().unique()();
   TextColumn get name => text()();
   TextColumn get brand => text().nullable()();
-  TextColumn get compatibility => text().nullable()(); // e.g. "Honda Click 125, Mio i 125"
-  IntColumn get categoryId => integer().nullable().references(Categories, #id)();
+  TextColumn get compatibility =>
+      text().nullable()(); // e.g. "Honda Click 125, Mio i 125"
+  IntColumn get categoryId =>
+      integer().nullable().references(Categories, #id)();
   IntColumn get supplierId => integer().nullable().references(Suppliers, #id)();
   TextColumn get unit => text().withDefault(const Constant('pc'))();
   RealColumn get costPrice => real().withDefault(const Constant(0))();
@@ -36,6 +38,8 @@ class Products extends Table {
   IntColumn get quantity => integer().withDefault(const Constant(0))();
   IntColumn get reorderLevel => integer().withDefault(const Constant(5))();
   TextColumn get location => text().nullable()(); // shelf / bin
+  TextColumn get imagePath =>
+      text().nullable()(); // file in Documents\Motorshop Images
   BoolColumn get active => boolean().withDefault(const Constant(true))();
   DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
 }
@@ -162,7 +166,12 @@ class CartLine {
 }
 
 class DraftLine {
-  DraftLine({this.product, required this.description, required this.qty, required this.unitPrice});
+  DraftLine({
+    this.product,
+    required this.description,
+    required this.qty,
+    required this.unitPrice,
+  });
   Product? product;
   String description;
   int qty;
@@ -170,78 +179,127 @@ class DraftLine {
   double get total => qty * unitPrice;
 }
 
-String hashPin(String pin) => sha256.convert(utf8.encode('motorshop:$pin')).toString();
+String hashPin(String pin) =>
+    sha256.convert(utf8.encode('motorshop:$pin')).toString();
 
-@DriftDatabase(tables: [
-  Categories, Suppliers, Products, StockMovements, Sales, SaleItems,
-  Customers, Invoices, InvoiceItems, InvoicePayments,
-  PurchaseOrders, PurchaseOrderItems, Users, Settings,
-])
+@DriftDatabase(
+  tables: [
+    Categories,
+    Suppliers,
+    Products,
+    StockMovements,
+    Sales,
+    SaleItems,
+    Customers,
+    Invoices,
+    InvoiceItems,
+    InvoicePayments,
+    PurchaseOrders,
+    PurchaseOrderItems,
+    Users,
+    Settings,
+  ],
+)
 class AppDatabase extends _$AppDatabase {
-  AppDatabase([QueryExecutor? executor]) : super(executor ?? driftDatabase(name: 'motorshop'));
+  AppDatabase([QueryExecutor? executor])
+    : super(executor ?? driftDatabase(name: 'motorshop'));
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-        onCreate: (m) => m.createAll(),
-        onUpgrade: (m, from, to) async {
-          if (from < 2) {
-            await m.createTable(sales);
-            await m.createTable(saleItems);
-          }
-          if (from < 3) {
-            await m.addColumn(suppliers, suppliers.contactPerson);
-            await m.addColumn(suppliers, suppliers.email);
-            await m.addColumn(suppliers, suppliers.notes);
-            await m.addColumn(sales, sales.cashier);
-            for (final t in <TableInfo>[customers, invoices, invoiceItems, invoicePayments,
-                purchaseOrders, purchaseOrderItems, users, settings]) {
-              await m.createTable(t);
-            }
-          }
-        },
-        beforeOpen: (details) async {
-          await customStatement('PRAGMA foreign_keys = ON');
-          final count = await users.count().getSingle();
-          if (count == 0) {
-            await into(users).insert(UsersCompanion.insert(
-                name: 'Admin', pinHash: hashPin('1234'), role: 'admin'));
-          }
-        },
-      );
+    onCreate: (m) => m.createAll(),
+    onUpgrade: (m, from, to) async {
+      if (from < 2) {
+        await m.createTable(sales);
+        await m.createTable(saleItems);
+      }
+      if (from < 4) {
+        await m.addColumn(products, products.imagePath);
+      }
+      if (from < 3) {
+        await m.addColumn(suppliers, suppliers.contactPerson);
+        await m.addColumn(suppliers, suppliers.email);
+        await m.addColumn(suppliers, suppliers.notes);
+        await m.addColumn(sales, sales.cashier);
+        for (final t in <TableInfo>[
+          customers,
+          invoices,
+          invoiceItems,
+          invoicePayments,
+          purchaseOrders,
+          purchaseOrderItems,
+          users,
+          settings,
+        ]) {
+          await m.createTable(t);
+        }
+      }
+    },
+    beforeOpen: (details) async {
+      await customStatement('PRAGMA foreign_keys = ON');
+      final count = await users.count().getSingle();
+      if (count == 0) {
+        await into(users).insert(
+          UsersCompanion.insert(
+            name: 'Admin',
+            pinHash: hashPin('1234'),
+            role: 'admin',
+          ),
+        );
+      }
+    },
+  );
 
   // ---------- settings ----------
 
-  Future<Map<String, String>> allSettings() async =>
-      {for (final s in await select(settings).get()) s.key: s.value};
+  Future<Map<String, String>> allSettings() async => {
+    for (final s in await select(settings).get()) s.key: s.value,
+  };
 
   Future<void> saveSettings(Map<String, String> values) => batch((b) {
-        for (final e in values.entries) {
-          b.insert(settings, SettingsCompanion.insert(key: e.key, value: e.value),
-              mode: InsertMode.insertOrReplace);
-        }
-      });
+    for (final e in values.entries) {
+      b.insert(
+        settings,
+        SettingsCompanion.insert(key: e.key, value: e.value),
+        mode: InsertMode.insertOrReplace,
+      );
+    }
+  });
 
   // ---------- users ----------
 
-  Stream<List<User>> watchUsers() =>
-      (select(users)..orderBy([(u) => OrderingTerm(expression: u.name)])).watch();
+  Stream<List<User>> watchUsers() => (select(
+    users,
+  )..orderBy([(u) => OrderingTerm(expression: u.name)])).watch();
 
-  Future<User?> login(int userId, String pin) => (select(users)
-        ..where((u) => u.id.equals(userId) & u.pinHash.equals(hashPin(pin)) & u.active.equals(true)))
-      .getSingleOrNull();
+  Future<User?> login(int userId, String pin) =>
+      (select(users)..where(
+            (u) =>
+                u.id.equals(userId) &
+                u.pinHash.equals(hashPin(pin)) &
+                u.active.equals(true),
+          ))
+          .getSingleOrNull();
 
   // ---------- products & stock ----------
 
-  Stream<List<Product>> watchProducts({String query = '', bool lowStockOnly = false}) {
+  Stream<List<Product>> watchProducts({
+    String query = '',
+    bool lowStockOnly = false,
+  }) {
     final q = select(products)..where((p) => p.active.equals(true));
     if (query.isNotEmpty) {
       final like = '%$query%';
-      q.where((p) =>
-          p.name.like(like) | p.sku.like(like) | p.barcode.like(like) |
-          p.brand.like(like) | p.compatibility.like(like));
+      q.where(
+        (p) =>
+            p.name.like(like) |
+            p.sku.like(like) |
+            p.barcode.like(like) |
+            p.brand.like(like) |
+            p.compatibility.like(like),
+      );
     }
     if (lowStockOnly) {
       q.where((p) => p.quantity.isSmallerOrEqual(p.reorderLevel));
@@ -253,11 +311,13 @@ class AppDatabase extends _$AppDatabase {
   Future<List<Product>> allProducts() =>
       (select(products)..where((p) => p.active.equals(true))).get();
 
-  Future<Product?> findByBarcode(String code) =>
-      (select(products)..where((p) => p.barcode.equals(code))).getSingleOrNull();
+  Future<Product?> findByBarcode(String code) => (select(
+    products,
+  )..where((p) => p.barcode.equals(code))).getSingleOrNull();
 
-  Stream<List<Category>> watchCategories() =>
-      (select(categories)..orderBy([(c) => OrderingTerm(expression: c.name)])).watch();
+  Stream<List<Category>> watchCategories() => (select(
+    categories,
+  )..orderBy([(c) => OrderingTerm(expression: c.name)])).watch();
 
   Stream<List<StockMovement>> watchMovements(int productId) =>
       (select(stockMovements)
@@ -266,31 +326,41 @@ class AppDatabase extends _$AppDatabase {
           .watch();
 
   /// Changes stock and logs the movement in one transaction.
-  Future<void> moveStock(int productId, String type, int change,
-      {double? unitCost, String? note}) {
+  Future<void> moveStock(
+    int productId,
+    String type,
+    int change, {
+    double? unitCost,
+    String? note,
+  }) {
     return transaction(() async {
-      await into(stockMovements).insert(StockMovementsCompanion.insert(
-        productId: productId,
-        type: type,
-        change: change,
-        unitCost: Value(unitCost),
-        note: Value(note),
-      ));
+      await into(stockMovements).insert(
+        StockMovementsCompanion.insert(
+          productId: productId,
+          type: type,
+          change: change,
+          unitCost: Value(unitCost),
+          note: Value(note),
+        ),
+      );
       await customUpdate(
         'UPDATE products SET quantity = quantity + ? WHERE id = ?',
         variables: [Variable.withInt(change), Variable.withInt(productId)],
         updates: {products},
       );
       if (type == 'in' && unitCost != null) {
-        await (update(products)..where((p) => p.id.equals(productId)))
-            .write(ProductsCompanion(costPrice: Value(unitCost)));
+        await (update(products)..where((p) => p.id.equals(productId))).write(
+          ProductsCompanion(costPrice: Value(unitCost)),
+        );
       }
     });
   }
 
   /// Next internal barcode, e.g. 200000000001 (prefix 2 = in-store code).
   Future<String> nextBarcode() async {
-    final row = await customSelect('SELECT MAX(id) AS m FROM products').getSingle();
+    final row = await customSelect(
+      'SELECT MAX(id) AS m FROM products',
+    ).getSingle();
     final next = (row.read<int?>('m') ?? 0) + 1;
     return '2${next.toString().padLeft(11, '0')}';
   }
@@ -311,28 +381,37 @@ class AppDatabase extends _$AppDatabase {
       final total = subtotal - discount;
       final receiptNo = await _nextDailyNo(sales, sales.createdAt, '');
 
-      final saleId = await into(sales).insert(SalesCompanion.insert(
-        receiptNo: receiptNo,
-        customerName: Value(customerName),
-        subtotal: subtotal,
-        discount: Value(discount),
-        total: total,
-        paymentMethod: paymentMethod,
-        amountPaid: amountPaid,
-        changeGiven: Value(paymentMethod == 'cash' ? amountPaid - total : 0),
-        cashier: Value(cashier),
-      ));
+      final saleId = await into(sales).insert(
+        SalesCompanion.insert(
+          receiptNo: receiptNo,
+          customerName: Value(customerName),
+          subtotal: subtotal,
+          discount: Value(discount),
+          total: total,
+          paymentMethod: paymentMethod,
+          amountPaid: amountPaid,
+          changeGiven: Value(paymentMethod == 'cash' ? amountPaid - total : 0),
+          cashier: Value(cashier),
+        ),
+      );
 
       for (final l in cart) {
-        await into(saleItems).insert(SaleItemsCompanion.insert(
-          saleId: saleId,
-          productId: l.product.id,
-          name: l.product.name,
-          qty: l.qty,
-          unitPrice: l.product.sellPrice,
-          unitCost: l.product.costPrice,
-        ));
-        await moveStock(l.product.id, 'sale', -l.qty, note: 'Receipt $receiptNo');
+        await into(saleItems).insert(
+          SaleItemsCompanion.insert(
+            saleId: saleId,
+            productId: l.product.id,
+            name: l.product.name,
+            qty: l.qty,
+            unitPrice: l.product.sellPrice,
+            unitCost: l.product.costPrice,
+          ),
+        );
+        await moveStock(
+          l.product.id,
+          'sale',
+          -l.qty,
+          note: 'Receipt $receiptNo',
+        );
       }
       return (select(sales)..where((s) => s.id.equals(saleId))).getSingle();
     });
@@ -344,13 +423,21 @@ class AppDatabase extends _$AppDatabase {
   Stream<List<Sale>> watchTodaySales() {
     final now = DateTime.now();
     return (select(sales)
-          ..where((s) => s.createdAt.isBiggerOrEqualValue(DateTime(now.year, now.month, now.day)))
+          ..where(
+            (s) => s.createdAt.isBiggerOrEqualValue(
+              DateTime(now.year, now.month, now.day),
+            ),
+          )
           ..orderBy([(s) => OrderingTerm.desc(s.createdAt)]))
         .watch();
   }
 
   /// e.g. 261017-0003 (or INV-261017-0003 with a prefix), counting per day.
-  Future<String> _nextDailyNo(TableInfo table, GeneratedColumn<DateTime> dateCol, String prefix) async {
+  Future<String> _nextDailyNo(
+    TableInfo table,
+    GeneratedColumn<DateTime> dateCol,
+    String prefix,
+  ) async {
     final now = DateTime.now();
     final start = DateTime(now.year, now.month, now.day);
     final row = await customSelect(
@@ -365,21 +452,29 @@ class AppDatabase extends _$AppDatabase {
 
   // ---------- customers ----------
 
-  Stream<List<Customer>> watchCustomers() =>
-      (select(customers)..orderBy([(c) => OrderingTerm(expression: c.name)])).watch();
+  Stream<List<Customer>> watchCustomers() => (select(
+    customers,
+  )..orderBy([(c) => OrderingTerm(expression: c.name)])).watch();
 
   Future<int> findOrCreateCustomer(String name) async {
-    final existing = await (select(customers)..where((c) => c.name.equals(name))).getSingleOrNull();
-    return existing?.id ?? into(customers).insert(CustomersCompanion.insert(name: name));
+    final existing = await (select(
+      customers,
+    )..where((c) => c.name.equals(name))).getSingleOrNull();
+    return existing?.id ??
+        into(customers).insert(CustomersCompanion.insert(name: name));
   }
 
   // ---------- invoices ----------
 
   Stream<List<(Invoice, Customer)>> watchInvoices() {
-    final q = select(invoices).join([innerJoin(customers, customers.id.equalsExp(invoices.customerId))])
-      ..orderBy([OrderingTerm.desc(invoices.createdAt)]);
-    return q.watch().map((rows) =>
-        [for (final r in rows) (r.readTable(invoices), r.readTable(customers))]);
+    final q = select(invoices).join([
+      innerJoin(customers, customers.id.equalsExp(invoices.customerId)),
+    ])..orderBy([OrderingTerm.desc(invoices.createdAt)]);
+    return q.watch().map(
+      (rows) => [
+        for (final r in rows) (r.readTable(invoices), r.readTable(customers)),
+      ],
+    );
   }
 
   Future<List<InvoiceItem>> invoiceItemsOf(int invoiceId) =>
@@ -408,48 +503,65 @@ class AppDatabase extends _$AppDatabase {
       final subtotal = lines.fold<double>(0, (s, l) => s + l.total);
       final total = subtotal - discount;
       final no = await _nextDailyNo(invoices, invoices.createdAt, 'INV-');
-      final id = await into(invoices).insert(InvoicesCompanion.insert(
-        invoiceNo: no,
-        customerId: customerId,
-        saleId: Value(fromSale),
-        issueDate: DateTime.now(),
-        dueDate: dueDate,
-        subtotal: subtotal,
-        discount: Value(discount),
-        total: total,
-        vatRate: Value(vatRate),
-        amountPaid: Value(0),
-        status: 'unpaid',
-        notes: Value(notes),
-      ));
+      final id = await into(invoices).insert(
+        InvoicesCompanion.insert(
+          invoiceNo: no,
+          customerId: customerId,
+          saleId: Value(fromSale),
+          issueDate: DateTime.now(),
+          dueDate: dueDate,
+          subtotal: subtotal,
+          discount: Value(discount),
+          total: total,
+          vatRate: Value(vatRate),
+          amountPaid: Value(0),
+          status: 'unpaid',
+          notes: Value(notes),
+        ),
+      );
       for (final l in lines) {
-        await into(invoiceItems).insert(InvoiceItemsCompanion.insert(
-          invoiceId: id,
-          productId: Value(l.product?.id),
-          description: l.description,
-          qty: l.qty,
-          unitPrice: l.unitPrice,
-          unitCost: Value(l.product?.costPrice ?? 0),
-        ));
+        await into(invoiceItems).insert(
+          InvoiceItemsCompanion.insert(
+            invoiceId: id,
+            productId: Value(l.product?.id),
+            description: l.description,
+            qty: l.qty,
+            unitPrice: l.unitPrice,
+            unitCost: Value(l.product?.costPrice ?? 0),
+          ),
+        );
         if (l.product != null && fromSale == null) {
-          await moveStock(l.product!.id, 'invoice', -l.qty, note: 'Invoice $no');
+          await moveStock(
+            l.product!.id,
+            'invoice',
+            -l.qty,
+            note: 'Invoice $no',
+          );
         }
       }
-      if (amountPaid > 0) await addInvoicePayment(id, amountPaid, paymentMethod);
+      if (amountPaid > 0)
+        await addInvoicePayment(id, amountPaid, paymentMethod);
       return (select(invoices)..where((i) => i.id.equals(id))).getSingle();
     });
   }
 
   Future<Invoice> invoiceFromSale(Sale sale) async {
     final items = await itemsOf(sale.id);
-    final customerId = await findOrCreateCustomer(sale.customerName ?? 'Walk-in customer');
+    final customerId = await findOrCreateCustomer(
+      sale.customerName ?? 'Walk-in customer',
+    );
     final vat = double.tryParse((await allSettings())['vatRate'] ?? '') ?? 0;
     final productsById = {for (final p in await allProducts()) p.id: p};
     return createInvoice(
       customerId: customerId,
       lines: [
         for (final i in items)
-          DraftLine(product: productsById[i.productId], description: i.name, qty: i.qty, unitPrice: i.unitPrice),
+          DraftLine(
+            product: productsById[i.productId],
+            description: i.name,
+            qty: i.qty,
+            unitPrice: i.unitPrice,
+          ),
       ],
       discount: sale.discount,
       vatRate: vat,
@@ -461,16 +573,31 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
-  Future<void> addInvoicePayment(int invoiceId, double amount, String method, {String? reference}) {
+  Future<void> addInvoicePayment(
+    int invoiceId,
+    double amount,
+    String method, {
+    String? reference,
+  }) {
     return transaction(() async {
-      await into(invoicePayments).insert(InvoicePaymentsCompanion.insert(
-          invoiceId: invoiceId, amount: amount, method: method, reference: Value(reference)));
-      final inv = await (select(invoices)..where((i) => i.id.equals(invoiceId))).getSingle();
+      await into(invoicePayments).insert(
+        InvoicePaymentsCompanion.insert(
+          invoiceId: invoiceId,
+          amount: amount,
+          method: method,
+          reference: Value(reference),
+        ),
+      );
+      final inv = await (select(
+        invoices,
+      )..where((i) => i.id.equals(invoiceId))).getSingle();
       final paid = inv.amountPaid + amount;
-      await (update(invoices)..where((i) => i.id.equals(invoiceId))).write(InvoicesCompanion(
-        amountPaid: Value(paid),
-        status: Value(paid + 0.005 >= inv.total ? 'paid' : 'partial'),
-      ));
+      await (update(invoices)..where((i) => i.id.equals(invoiceId))).write(
+        InvoicesCompanion(
+          amountPaid: Value(paid),
+          status: Value(paid + 0.005 >= inv.total ? 'paid' : 'partial'),
+        ),
+      );
     });
   }
 
@@ -480,33 +607,47 @@ class AppDatabase extends _$AppDatabase {
       if (inv.saleId == null) {
         for (final i in await invoiceItemsOf(inv.id)) {
           if (i.productId != null) {
-            await moveStock(i.productId!, 'return', i.qty, note: 'Void ${inv.invoiceNo}');
+            await moveStock(
+              i.productId!,
+              'return',
+              i.qty,
+              note: 'Void ${inv.invoiceNo}',
+            );
           }
         }
       }
-      await (update(invoices)..where((i) => i.id.equals(inv.id)))
-          .write(const InvoicesCompanion(status: Value('void')));
+      await (update(invoices)..where((i) => i.id.equals(inv.id))).write(
+        const InvoicesCompanion(status: Value('void')),
+      );
     });
   }
 
   // ---------- suppliers & purchasing ----------
 
-  Stream<List<Supplier>> watchSuppliers() =>
-      (select(suppliers)..orderBy([(s) => OrderingTerm(expression: s.name)])).watch();
+  Stream<List<Supplier>> watchSuppliers() => (select(
+    suppliers,
+  )..orderBy([(s) => OrderingTerm(expression: s.name)])).watch();
 
   Stream<List<(PurchaseOrder, Supplier)>> watchPurchaseOrders() {
-    final q = select(purchaseOrders)
-        .join([innerJoin(suppliers, suppliers.id.equalsExp(purchaseOrders.supplierId))])
-      ..orderBy([OrderingTerm.desc(purchaseOrders.createdAt)]);
-    return q.watch().map((rows) =>
-        [for (final r in rows) (r.readTable(purchaseOrders), r.readTable(suppliers))]);
+    final q = select(purchaseOrders).join([
+      innerJoin(suppliers, suppliers.id.equalsExp(purchaseOrders.supplierId)),
+    ])..orderBy([OrderingTerm.desc(purchaseOrders.createdAt)]);
+    return q.watch().map(
+      (rows) => [
+        for (final r in rows)
+          (r.readTable(purchaseOrders), r.readTable(suppliers)),
+      ],
+    );
   }
 
   Future<List<(PurchaseOrderItem, Product)>> poItemsOf(int poId) async {
-    final q = select(purchaseOrderItems)
-        .join([innerJoin(products, products.id.equalsExp(purchaseOrderItems.productId))])
-      ..where(purchaseOrderItems.poId.equals(poId));
-    return [for (final r in await q.get()) (r.readTable(purchaseOrderItems), r.readTable(products))];
+    final q = select(purchaseOrderItems).join([
+      innerJoin(products, products.id.equalsExp(purchaseOrderItems.productId)),
+    ])..where(purchaseOrderItems.poId.equals(poId));
+    return [
+      for (final r in await q.get())
+        (r.readTable(purchaseOrderItems), r.readTable(products)),
+    ];
   }
 
   Future<int> savePurchaseOrder({
@@ -519,38 +660,80 @@ class AppDatabase extends _$AppDatabase {
     return transaction(() async {
       var id = poId;
       if (id == null) {
-        final no = await _nextDailyNo(purchaseOrders, purchaseOrders.createdAt, 'PO-');
-        id = await into(purchaseOrders).insert(PurchaseOrdersCompanion.insert(
-            poNo: no, supplierId: supplierId, status: status, notes: Value(notes)));
+        final no = await _nextDailyNo(
+          purchaseOrders,
+          purchaseOrders.createdAt,
+          'PO-',
+        );
+        id = await into(purchaseOrders).insert(
+          PurchaseOrdersCompanion.insert(
+            poNo: no,
+            supplierId: supplierId,
+            status: status,
+            notes: Value(notes),
+          ),
+        );
       } else {
-        await (update(purchaseOrders)..where((p) => p.id.equals(id!))).write(PurchaseOrdersCompanion(
-            supplierId: Value(supplierId), status: Value(status), notes: Value(notes)));
-        await (delete(purchaseOrderItems)..where((i) => i.poId.equals(id!))).go();
+        await (update(purchaseOrders)..where((p) => p.id.equals(id!))).write(
+          PurchaseOrdersCompanion(
+            supplierId: Value(supplierId),
+            status: Value(status),
+            notes: Value(notes),
+          ),
+        );
+        await (delete(
+          purchaseOrderItems,
+        )..where((i) => i.poId.equals(id!))).go();
       }
       for (final (p, qty, cost) in lines) {
-        await into(purchaseOrderItems).insert(PurchaseOrderItemsCompanion.insert(
-            poId: id, productId: p.id, qty: qty, unitCost: cost));
+        await into(purchaseOrderItems).insert(
+          PurchaseOrderItemsCompanion.insert(
+            poId: id,
+            productId: p.id,
+            qty: qty,
+            unitCost: cost,
+          ),
+        );
       }
       return id;
     });
   }
 
   Future<void> setPoStatus(int poId, String status) =>
-      (update(purchaseOrders)..where((p) => p.id.equals(poId)))
-          .write(PurchaseOrdersCompanion(status: Value(status)));
+      (update(purchaseOrders)..where((p) => p.id.equals(poId))).write(
+        PurchaseOrdersCompanion(status: Value(status)),
+      );
 
   /// Adds received quantities to stock at the PO's unit cost.
-  Future<void> receivePurchaseOrder(PurchaseOrder po, Map<int, int> receivedByItemId) {
+  Future<void> receivePurchaseOrder(
+    PurchaseOrder po,
+    Map<int, int> receivedByItemId,
+  ) {
     return transaction(() async {
       for (final (item, _) in await poItemsOf(po.id)) {
         final got = receivedByItemId[item.id] ?? 0;
         if (got <= 0) continue;
-        await moveStock(item.productId, 'in', got, unitCost: item.unitCost, note: po.poNo);
-        await (update(purchaseOrderItems)..where((i) => i.id.equals(item.id)))
-            .write(PurchaseOrderItemsCompanion(receivedQty: Value(item.receivedQty + got)));
+        await moveStock(
+          item.productId,
+          'in',
+          got,
+          unitCost: item.unitCost,
+          note: po.poNo,
+        );
+        await (update(
+          purchaseOrderItems,
+        )..where((i) => i.id.equals(item.id))).write(
+          PurchaseOrderItemsCompanion(
+            receivedQty: Value(item.receivedQty + got),
+          ),
+        );
       }
-      await (update(purchaseOrders)..where((p) => p.id.equals(po.id))).write(PurchaseOrdersCompanion(
-          status: const Value('received'), receivedAt: Value(DateTime.now())));
+      await (update(purchaseOrders)..where((p) => p.id.equals(po.id))).write(
+        PurchaseOrdersCompanion(
+          status: const Value('received'),
+          receivedAt: Value(DateTime.now()),
+        ),
+      );
     });
   }
 
@@ -558,7 +741,8 @@ class AppDatabase extends _$AppDatabase {
 
   /// All sold lines (POS + non-POS invoices) within [from, to).
   Future<List<SoldLine>> soldLines(DateTime from, DateTime to) async {
-    final rows = await customSelect('''
+    final rows = await customSelect(
+      '''
       SELECT si.product_id AS pid, si.name AS name, si.qty AS qty, si.unit_price AS price,
              si.unit_cost AS cost, s.created_at AS at
         FROM sale_items si JOIN sales s ON s.id = si.sale_id
@@ -567,10 +751,15 @@ class AppDatabase extends _$AppDatabase {
       SELECT ii.product_id, ii.description, ii.qty, ii.unit_price, ii.unit_cost, i.issue_date
         FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
        WHERE i.sale_id IS NULL AND i.status != 'void' AND i.issue_date >= ? AND i.issue_date < ?
-    ''', variables: [
-      Variable.withDateTime(from), Variable.withDateTime(to),
-      Variable.withDateTime(from), Variable.withDateTime(to),
-    ], readsFrom: {sales, saleItems, invoices, invoiceItems}).get();
+    ''',
+      variables: [
+        Variable.withDateTime(from),
+        Variable.withDateTime(to),
+        Variable.withDateTime(from),
+        Variable.withDateTime(to),
+      ],
+      readsFrom: {sales, saleItems, invoices, invoiceItems},
+    ).get();
     return [
       for (final r in rows)
         SoldLine(
@@ -584,12 +773,17 @@ class AppDatabase extends _$AppDatabase {
     ];
   }
 
-  Future<List<Sale>> salesBetween(DateTime from, DateTime to) => (select(sales)
-        ..where((s) => s.createdAt.isBiggerOrEqualValue(from) & s.createdAt.isSmallerThanValue(to)))
-      .get();
+  Future<List<Sale>> salesBetween(DateTime from, DateTime to) =>
+      (select(sales)..where(
+            (s) =>
+                s.createdAt.isBiggerOrEqualValue(from) &
+                s.createdAt.isSmallerThanValue(to),
+          ))
+          .get();
 
-  Future<List<Invoice>> openInvoices() =>
-      (select(invoices)..where((i) => i.status.isIn(['unpaid', 'partial']))).get();
+  Future<List<Invoice>> openInvoices() => (select(
+    invoices,
+  )..where((i) => i.status.isIn(['unpaid', 'partial']))).get();
 
   // ---------- backup ----------
 
@@ -599,8 +793,14 @@ class AppDatabase extends _$AppDatabase {
 }
 
 class SoldLine {
-  SoldLine({this.productId, required this.name, required this.qty, required this.price,
-      required this.cost, required this.at});
+  SoldLine({
+    this.productId,
+    required this.name,
+    required this.qty,
+    required this.price,
+    required this.cost,
+    required this.at,
+  });
   final int? productId;
   final String name;
   final int qty;

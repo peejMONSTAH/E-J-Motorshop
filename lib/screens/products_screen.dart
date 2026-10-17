@@ -10,6 +10,7 @@ import 'package:trina_grid/trina_grid.dart';
 import '../data/database.dart';
 import '../main.dart';
 import '../services/labels.dart';
+import '../services/images.dart';
 import '../services/session.dart';
 import 'ui.dart';
 
@@ -71,6 +72,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
       TrinaRow(
         cells: {
           'id': TrinaCell(value: p.id),
+          'img': TrinaCell(value: p.imagePath ?? ''),
           'sku': TrinaCell(value: p.sku),
           'name': TrinaCell(value: p.name),
           'brand': TrinaCell(value: p.brand ?? ''),
@@ -155,6 +157,24 @@ class _ProductsScreenState extends State<ProductsScreen> {
         field: 'id',
         type: TrinaColumnType.number(),
         hide: true,
+      ),
+      TrinaColumn(
+        title: '',
+        field: 'img',
+        width: 56,
+        type: TrinaColumnType.text(),
+        enableSorting: false,
+        enableContextMenu: false,
+        enableDropToResize: false,
+        renderer: (c) {
+          final path = c.cell.value as String;
+          return ProductImage(
+            path: path.isEmpty ? null : path,
+            width: 32,
+            height: 32,
+            radius: 4,
+          );
+        },
       ),
       text('SKU', 'sku', 110),
       text('Name', 'name', 230),
@@ -429,11 +449,17 @@ class _DetailPanelState extends State<_DetailPanel> {
       ),
     );
 
+    // Whole panel scrolls, so it never overflows on short screens.
     return Panel(
       padding: EdgeInsets.zero,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: ListView(
+        padding: const EdgeInsets.only(bottom: 12),
         children: [
+          if (p.imagePath != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+              child: ProductImage(path: p.imagePath, height: 180),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 8, 12),
             child: Row(
@@ -594,76 +620,78 @@ class _DetailPanelState extends State<_DetailPanel> {
             padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
             child: SectionLabel('History'),
           ),
-          Expanded(
-            child: StreamBuilder<List<StockMovement>>(
-              stream: db.watchMovements(p.id),
-              builder: (_, snap) {
-                final moves = snap.data ?? const <StockMovement>[];
-                if (moves.isEmpty) {
-                  return const Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Text(
-                      'No movements yet.',
-                      style: TextStyle(color: kMuted),
-                    ),
-                  );
-                }
-                return ListView.builder(
-                  itemCount: moves.length,
-                  itemBuilder: (_, i) {
-                    final mv = moves[i];
-                    final up = mv.change > 0;
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 7,
-                      ),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 44,
-                            child: Text(
-                              up ? '+${mv.change}' : '${mv.change}',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                color: up
-                                    ? const Color(0xFF15803D)
-                                    : const Color(0xFFB91C1C),
+          StreamBuilder<List<StockMovement>>(
+            stream: db.watchMovements(p.id),
+            builder: (_, snap) {
+              final moves = snap.data ?? const <StockMovement>[];
+              if (moves.isEmpty) {
+                return const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text(
+                    'No movements yet.',
+                    style: TextStyle(color: kMuted),
+                  ),
+                );
+              }
+              return Column(
+                children: [
+                  for (final mv in moves.take(50))
+                    () {
+                      final up = mv.change > 0;
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 7,
+                        ),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 44,
+                              child: Text(
+                                up ? '+${mv.change}' : '${mv.change}',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: up
+                                      ? const Color(0xFF15803D)
+                                      : const Color(0xFFB91C1C),
+                                ),
                               ),
                             ),
-                          ),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  _types[mv.type] ?? mv.type,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                                if (mv.note != null)
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
                                   Text(
-                                    mv.note!,
+                                    _types[mv.type] ?? mv.type,
                                     style: const TextStyle(
-                                      fontSize: 12,
-                                      color: kMuted,
+                                      fontWeight: FontWeight.w500,
                                     ),
                                   ),
-                              ],
+                                  if (mv.note != null)
+                                    Text(
+                                      mv.note!,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: kMuted,
+                                      ),
+                                    ),
+                                ],
+                              ),
                             ),
-                          ),
-                          Text(
-                            _dateFmt.format(mv.createdAt),
-                            style: const TextStyle(fontSize: 12, color: kMuted),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                );
-              },
-            ),
+                            Text(
+                              _dateFmt.format(mv.createdAt),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: kMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }(),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -735,6 +763,7 @@ Future<int?> showProductDialog(
   if (!context.mounted) return null;
 
   String? error;
+  String? image = p?.imagePath;
   return showDialog<int>(
     context: context,
     builder: (ctx) => StatefulBuilder(
@@ -772,6 +801,7 @@ Future<int?> showProductDialog(
             sellPrice: Value(double.tryParse(c['price']!.text) ?? 0),
             reorderLevel: Value(int.tryParse(c['reorder']!.text) ?? 5),
             location: Value(opt('location')),
+            imagePath: Value(image),
           );
           try {
             int id;
@@ -813,6 +843,43 @@ Future<int?> showProductDialog(
                   InfoBar(title: Text(error!), severity: InfoBarSeverity.error),
                   const SizedBox(height: 12),
                 ],
+                Row(
+                  children: [
+                    ProductImage(path: image, width: 96, height: 96),
+                    const SizedBox(width: 16),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Photo (optional)'),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Button(
+                              child: Text(
+                                image == null
+                                    ? 'Choose photo…'
+                                    : 'Change photo…',
+                              ),
+                              onPressed: () async {
+                                final picked = await ProductImages.pick();
+                                if (picked != null)
+                                  setLocal(() => image = picked);
+                              },
+                            ),
+                            if (image != null) ...[
+                              const SizedBox(width: 8),
+                              HyperlinkButton(
+                                child: const Text('Remove'),
+                                onPressed: () => setLocal(() => image = null),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
                 Wrap(
                   spacing: 16,
                   runSpacing: 12,

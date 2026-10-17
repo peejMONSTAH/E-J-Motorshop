@@ -808,6 +808,17 @@ class $ProductsTable extends Products with TableInfo<$ProductsTable, Product> {
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _imagePathMeta = const VerificationMeta(
+    'imagePath',
+  );
+  @override
+  late final GeneratedColumn<String> imagePath = GeneratedColumn<String>(
+    'image_path',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _activeMeta = const VerificationMeta('active');
   @override
   late final GeneratedColumn<bool> active = GeneratedColumn<bool>(
@@ -849,6 +860,7 @@ class $ProductsTable extends Products with TableInfo<$ProductsTable, Product> {
     quantity,
     reorderLevel,
     location,
+    imagePath,
     active,
     createdAt,
   ];
@@ -957,6 +969,12 @@ class $ProductsTable extends Products with TableInfo<$ProductsTable, Product> {
         location.isAcceptableOrUnknown(data['location']!, _locationMeta),
       );
     }
+    if (data.containsKey('image_path')) {
+      context.handle(
+        _imagePathMeta,
+        imagePath.isAcceptableOrUnknown(data['image_path']!, _imagePathMeta),
+      );
+    }
     if (data.containsKey('active')) {
       context.handle(
         _activeMeta,
@@ -1034,6 +1052,10 @@ class $ProductsTable extends Products with TableInfo<$ProductsTable, Product> {
         DriftSqlType.string,
         data['${effectivePrefix}location'],
       ),
+      imagePath: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}image_path'],
+      ),
       active: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}active'],
@@ -1066,6 +1088,7 @@ class Product extends DataClass implements Insertable<Product> {
   final int quantity;
   final int reorderLevel;
   final String? location;
+  final String? imagePath;
   final bool active;
   final DateTime createdAt;
   const Product({
@@ -1083,6 +1106,7 @@ class Product extends DataClass implements Insertable<Product> {
     required this.quantity,
     required this.reorderLevel,
     this.location,
+    this.imagePath,
     required this.active,
     required this.createdAt,
   });
@@ -1112,6 +1136,9 @@ class Product extends DataClass implements Insertable<Product> {
     map['reorder_level'] = Variable<int>(reorderLevel);
     if (!nullToAbsent || location != null) {
       map['location'] = Variable<String>(location);
+    }
+    if (!nullToAbsent || imagePath != null) {
+      map['image_path'] = Variable<String>(imagePath);
     }
     map['active'] = Variable<bool>(active);
     map['created_at'] = Variable<DateTime>(createdAt);
@@ -1144,6 +1171,9 @@ class Product extends DataClass implements Insertable<Product> {
       location: location == null && nullToAbsent
           ? const Value.absent()
           : Value(location),
+      imagePath: imagePath == null && nullToAbsent
+          ? const Value.absent()
+          : Value(imagePath),
       active: Value(active),
       createdAt: Value(createdAt),
     );
@@ -1169,6 +1199,7 @@ class Product extends DataClass implements Insertable<Product> {
       quantity: serializer.fromJson<int>(json['quantity']),
       reorderLevel: serializer.fromJson<int>(json['reorderLevel']),
       location: serializer.fromJson<String?>(json['location']),
+      imagePath: serializer.fromJson<String?>(json['imagePath']),
       active: serializer.fromJson<bool>(json['active']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
     );
@@ -1191,6 +1222,7 @@ class Product extends DataClass implements Insertable<Product> {
       'quantity': serializer.toJson<int>(quantity),
       'reorderLevel': serializer.toJson<int>(reorderLevel),
       'location': serializer.toJson<String?>(location),
+      'imagePath': serializer.toJson<String?>(imagePath),
       'active': serializer.toJson<bool>(active),
       'createdAt': serializer.toJson<DateTime>(createdAt),
     };
@@ -1211,6 +1243,7 @@ class Product extends DataClass implements Insertable<Product> {
     int? quantity,
     int? reorderLevel,
     Value<String?> location = const Value.absent(),
+    Value<String?> imagePath = const Value.absent(),
     bool? active,
     DateTime? createdAt,
   }) => Product(
@@ -1230,6 +1263,7 @@ class Product extends DataClass implements Insertable<Product> {
     quantity: quantity ?? this.quantity,
     reorderLevel: reorderLevel ?? this.reorderLevel,
     location: location.present ? location.value : this.location,
+    imagePath: imagePath.present ? imagePath.value : this.imagePath,
     active: active ?? this.active,
     createdAt: createdAt ?? this.createdAt,
   );
@@ -1257,6 +1291,7 @@ class Product extends DataClass implements Insertable<Product> {
           ? data.reorderLevel.value
           : this.reorderLevel,
       location: data.location.present ? data.location.value : this.location,
+      imagePath: data.imagePath.present ? data.imagePath.value : this.imagePath,
       active: data.active.present ? data.active.value : this.active,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
     );
@@ -1279,6 +1314,7 @@ class Product extends DataClass implements Insertable<Product> {
           ..write('quantity: $quantity, ')
           ..write('reorderLevel: $reorderLevel, ')
           ..write('location: $location, ')
+          ..write('imagePath: $imagePath, ')
           ..write('active: $active, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
@@ -1301,6 +1337,7 @@ class Product extends DataClass implements Insertable<Product> {
     quantity,
     reorderLevel,
     location,
+    imagePath,
     active,
     createdAt,
   );
@@ -1322,6 +1359,7 @@ class Product extends DataClass implements Insertable<Product> {
           other.quantity == this.quantity &&
           other.reorderLevel == this.reorderLevel &&
           other.location == this.location &&
+          other.imagePath == this.imagePath &&
           other.active == this.active &&
           other.createdAt == this.createdAt);
 }
@@ -1341,6 +1379,7 @@ class ProductsCompanion extends UpdateCompanion<Product> {
   final Value<int> quantity;
   final Value<int> reorderLevel;
   final Value<String?> location;
+  final Value<String?> imagePath;
   final Value<bool> active;
   final Value<DateTime> createdAt;
   const ProductsCompanion({
@@ -1358,6 +1397,7 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     this.quantity = const Value.absent(),
     this.reorderLevel = const Value.absent(),
     this.location = const Value.absent(),
+    this.imagePath = const Value.absent(),
     this.active = const Value.absent(),
     this.createdAt = const Value.absent(),
   });
@@ -1376,6 +1416,7 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     this.quantity = const Value.absent(),
     this.reorderLevel = const Value.absent(),
     this.location = const Value.absent(),
+    this.imagePath = const Value.absent(),
     this.active = const Value.absent(),
     this.createdAt = const Value.absent(),
   }) : sku = Value(sku),
@@ -1396,6 +1437,7 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     Expression<int>? quantity,
     Expression<int>? reorderLevel,
     Expression<String>? location,
+    Expression<String>? imagePath,
     Expression<bool>? active,
     Expression<DateTime>? createdAt,
   }) {
@@ -1414,6 +1456,7 @@ class ProductsCompanion extends UpdateCompanion<Product> {
       if (quantity != null) 'quantity': quantity,
       if (reorderLevel != null) 'reorder_level': reorderLevel,
       if (location != null) 'location': location,
+      if (imagePath != null) 'image_path': imagePath,
       if (active != null) 'active': active,
       if (createdAt != null) 'created_at': createdAt,
     });
@@ -1434,6 +1477,7 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     Value<int>? quantity,
     Value<int>? reorderLevel,
     Value<String?>? location,
+    Value<String?>? imagePath,
     Value<bool>? active,
     Value<DateTime>? createdAt,
   }) {
@@ -1452,6 +1496,7 @@ class ProductsCompanion extends UpdateCompanion<Product> {
       quantity: quantity ?? this.quantity,
       reorderLevel: reorderLevel ?? this.reorderLevel,
       location: location ?? this.location,
+      imagePath: imagePath ?? this.imagePath,
       active: active ?? this.active,
       createdAt: createdAt ?? this.createdAt,
     );
@@ -1502,6 +1547,9 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     if (location.present) {
       map['location'] = Variable<String>(location.value);
     }
+    if (imagePath.present) {
+      map['image_path'] = Variable<String>(imagePath.value);
+    }
     if (active.present) {
       map['active'] = Variable<bool>(active.value);
     }
@@ -1528,6 +1576,7 @@ class ProductsCompanion extends UpdateCompanion<Product> {
           ..write('quantity: $quantity, ')
           ..write('reorderLevel: $reorderLevel, ')
           ..write('location: $location, ')
+          ..write('imagePath: $imagePath, ')
           ..write('active: $active, ')
           ..write('createdAt: $createdAt')
           ..write(')'))
@@ -7226,6 +7275,7 @@ typedef $$ProductsTableCreateCompanionBuilder =
       Value<int> quantity,
       Value<int> reorderLevel,
       Value<String?> location,
+      Value<String?> imagePath,
       Value<bool> active,
       Value<DateTime> createdAt,
     });
@@ -7245,6 +7295,7 @@ typedef $$ProductsTableUpdateCompanionBuilder =
       Value<int> quantity,
       Value<int> reorderLevel,
       Value<String?> location,
+      Value<String?> imagePath,
       Value<bool> active,
       Value<DateTime> createdAt,
     });
@@ -7429,6 +7480,11 @@ class $$ProductsTableFilterComposer
 
   ColumnFilters<String> get location => $composableBuilder(
     column: $table.location,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get imagePath => $composableBuilder(
+    column: $table.imagePath,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -7658,6 +7714,11 @@ class $$ProductsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get imagePath => $composableBuilder(
+    column: $table.imagePath,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<bool> get active => $composableBuilder(
     column: $table.active,
     builder: (column) => ColumnOrderings(column),
@@ -7763,6 +7824,9 @@ class $$ProductsTableAnnotationComposer
 
   GeneratedColumn<String> get location =>
       $composableBuilder(column: $table.location, builder: (column) => column);
+
+  GeneratedColumn<String> get imagePath =>
+      $composableBuilder(column: $table.imagePath, builder: (column) => column);
 
   GeneratedColumn<bool> get active =>
       $composableBuilder(column: $table.active, builder: (column) => column);
@@ -7967,6 +8031,7 @@ class $$ProductsTableTableManager
                 Value<int> quantity = const Value.absent(),
                 Value<int> reorderLevel = const Value.absent(),
                 Value<String?> location = const Value.absent(),
+                Value<String?> imagePath = const Value.absent(),
                 Value<bool> active = const Value.absent(),
                 Value<DateTime> createdAt = const Value.absent(),
               }) => ProductsCompanion(
@@ -7984,6 +8049,7 @@ class $$ProductsTableTableManager
                 quantity: quantity,
                 reorderLevel: reorderLevel,
                 location: location,
+                imagePath: imagePath,
                 active: active,
                 createdAt: createdAt,
               ),
@@ -8003,6 +8069,7 @@ class $$ProductsTableTableManager
                 Value<int> quantity = const Value.absent(),
                 Value<int> reorderLevel = const Value.absent(),
                 Value<String?> location = const Value.absent(),
+                Value<String?> imagePath = const Value.absent(),
                 Value<bool> active = const Value.absent(),
                 Value<DateTime> createdAt = const Value.absent(),
               }) => ProductsCompanion.insert(
@@ -8020,6 +8087,7 @@ class $$ProductsTableTableManager
                 quantity: quantity,
                 reorderLevel: reorderLevel,
                 location: location,
+                imagePath: imagePath,
                 active: active,
                 createdAt: createdAt,
               ),

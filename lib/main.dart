@@ -1,3 +1,5 @@
+import 'dart:ui' show PlatformDispatcher;
+
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/material.dart' as m;
 import 'package:window_manager/window_manager.dart';
@@ -12,20 +14,22 @@ import 'screens/reports_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/suppliers_screen.dart';
 import 'screens/ui.dart';
-import 'services/backup.dart';
 import 'services/session.dart';
+import 'services/startup.dart';
 
-late final AppDatabase db;
+/// Opened by [StartupGate] (not here) so a slow or broken database shows an error, not a blank window.
+late AppDatabase db;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  db = AppDatabase();
-  await Session.reload();
-  try {
-    await Backups.autoDaily();
-  } catch (e) {
-    debugPrint('Auto backup failed: $e');
-  }
+  FlutterError.onError = (d) {
+    FlutterError.presentError(d);
+    logError('flutter', d.exception, d.stack);
+  };
+  PlatformDispatcher.instance.onError = (e, s) {
+    logError('uncaught', e, s);
+    return true;
+  };
 
   await windowManager.ensureInitialized();
   await windowManager.waitUntilReadyToShow(
@@ -64,7 +68,7 @@ class MotorshopApp extends StatelessWidget {
         valueListenable: Session.uiScale,
         builder: (_, mode, _) => UiScaler(mode: mode, child: child!),
       ),
-      home: const LoginScreen(),
+      home: const StartupGate(),
     );
   }
 }
@@ -81,7 +85,9 @@ class _HomeShellState extends State<HomeShell> {
 
   void _logout() {
     Session.user = null;
-    Navigator.of(context).pushReplacement(FluentPageRoute(builder: (_) => const LoginScreen()));
+    Navigator.of(
+      context,
+    ).pushReplacement(FluentPageRoute(builder: (_) => const LoginScreen()));
   }
 
   @override
@@ -91,12 +97,17 @@ class _HomeShellState extends State<HomeShell> {
         PaneItem(icon: Icon(icon), title: Text(title), body: body);
 
     final items = <NavigationPaneItem>[
-      item(FluentIcons.home, 'Dashboard', DashboardScreen(onOpenStock: () => setState(() => _index = 1))),
+      item(
+        FluentIcons.home,
+        'Dashboard',
+        DashboardScreen(onOpenStock: () => setState(() => _index = 1)),
+      ),
       item(FluentIcons.product_list, 'Stock', const ProductsScreen()),
       PaneItemSeparator(),
       item(FluentIcons.shopping_cart, 'Point of Sale', const PosScreen()),
       item(FluentIcons.invoice, 'Invoices', const InvoicesScreen()),
-      if (admin) item(FluentIcons.delivery_truck, 'Suppliers', const SuppliersScreen()),
+      if (admin)
+        item(FluentIcons.delivery_truck, 'Suppliers', const SuppliersScreen()),
       if (admin) item(FluentIcons.bar_chart4, 'Reports', const ReportsScreen()),
     ];
 
@@ -108,13 +119,20 @@ class _HomeShellState extends State<HomeShell> {
         size: const NavigationPaneSize(openWidth: 220),
         header: Padding(
           padding: const EdgeInsets.fromLTRB(4, 8, 0, 12),
-          child: Text(Session.shopName.toUpperCase(),
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: 1.5)),
+          child: Text(
+            Session.shopName.toUpperCase(),
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.5,
+            ),
+          ),
         ),
         items: items,
         footerItems: [
-          if (admin) item(FluentIcons.settings, 'Settings', const SettingsScreen()),
+          if (admin)
+            item(FluentIcons.settings, 'Settings', const SettingsScreen()),
           PaneItemAction(
             icon: const Icon(FluentIcons.sign_out),
             title: Text('Sign out (${Session.user?.name ?? ''})'),

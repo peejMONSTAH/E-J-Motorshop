@@ -14,7 +14,8 @@ class Session {
   static String get shopAddress => _s('shopAddress', '');
   static String get shopPhone => _s('shopPhone', '');
   static String get shopTin => _s('shopTin', '');
-  static String get receiptFooter => _s('receiptFooter', 'Thank you! Ride safe.');
+  static String get receiptFooter =>
+      _s('receiptFooter', 'Thank you! Ride safe.');
   static double get vatRate => double.tryParse(_s('vatRate', '0')) ?? 0;
   static int get invoiceTermsDays => int.tryParse(_s('termsDays', '30')) ?? 30;
 

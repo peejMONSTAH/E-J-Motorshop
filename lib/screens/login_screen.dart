@@ -42,7 +42,9 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
     Session.user = u;
-    Navigator.of(context).pushReplacement(FluentPageRoute(builder: (_) => const HomeShell()));
+    Navigator.of(
+      context,
+    ).pushReplacement(FluentPageRoute(builder: (_) => const HomeShell()));
   }
 
   @override
@@ -53,55 +55,81 @@ class _LoginScreenState extends State<LoginScreen> {
           width: 360,
           child: Panel(
             padding: const EdgeInsets.all(28),
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Text(Session.shopName,
-                  style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
-              const SizedBox(height: 4),
-              const Text('Sign in to continue', style: TextStyle(color: kMuted)),
-              const SizedBox(height: 24),
-              StreamBuilder<List<User>>(
-                stream: db.watchUsers(),
-                builder: (_, snap) => InfoLabel(
-                  label: 'User',
-                  child: ComboBox<int>(
-                    value: _userId,
-                    isExpanded: true,
-                    items: [
-                      for (final u in (snap.data ?? const <User>[]).where((u) => u.active))
-                        ComboBoxItem(value: u.id, child: Text(u.name)),
-                    ],
-                    onChanged: (v) {
-                      setState(() => _userId = v);
-                      _pinFocus.requestFocus();
-                    },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  Session.shopName,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 1.2,
                   ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              InfoLabel(
-                label: 'PIN',
-                child: PasswordBox(
-                  controller: _pin,
-                  focusNode: _pinFocus,
-                  autofocus: true,
-                  onSubmitted: (_) => _login(),
+                const SizedBox(height: 4),
+                const Text(
+                  'Sign in to continue',
+                  style: TextStyle(color: kMuted),
                 ),
-              ),
-              if (_error != null) ...[
-                const SizedBox(height: 8),
-                Text(_error!, style: const TextStyle(color: Color(0xFFB91C1C))),
-              ],
-              const SizedBox(height: 20),
-              SizedBox(height: 40, child: FilledButton(onPressed: _login, child: const Text('Sign in'))),
-              if (_defaultPin) ...[
-                const SizedBox(height: 16),
-                const InfoBar(
-                  title: Text('First time?'),
-                  content: Text('Sign in as Admin with PIN 1234, then change it in Settings.'),
-                  severity: InfoBarSeverity.info,
+                const SizedBox(height: 24),
+                StreamBuilder<List<User>>(
+                  stream: db.watchUsers(),
+                  builder: (_, snap) => InfoLabel(
+                    label: 'User',
+                    child: ComboBox<int>(
+                      value: _userId,
+                      isExpanded: true,
+                      items: [
+                        for (final u in (snap.data ?? const <User>[]).where(
+                          (u) => u.active,
+                        ))
+                          ComboBoxItem(value: u.id, child: Text(u.name)),
+                      ],
+                      onChanged: (v) {
+                        setState(() => _userId = v);
+                        _pinFocus.requestFocus();
+                      },
+                    ),
+                  ),
                 ),
+                const SizedBox(height: 12),
+                InfoLabel(
+                  label: 'PIN',
+                  child: PasswordBox(
+                    controller: _pin,
+                    focusNode: _pinFocus,
+                    autofocus: true,
+                    onSubmitted: (_) => _login(),
+                  ),
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _error!,
+                    style: const TextStyle(color: Color(0xFFB91C1C)),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                SizedBox(
+                  height: 40,
+                  child: FilledButton(
+                    onPressed: _login,
+                    child: const Text('Sign in'),
+                  ),
+                ),
+                if (_defaultPin) ...[
+                  const SizedBox(height: 16),
+                  const InfoBar(
+                    title: Text('First time?'),
+                    content: Text(
+                      'Sign in as Admin with PIN 1234, then change it in Settings.',
+                    ),
+                    severity: InfoBarSeverity.info,
+                  ),
+                ],
               ],
-            ]),
+            ),
           ),
         ),
       ),

@@ -11,22 +11,34 @@ class Backups {
   static const keep = 30;
 
   static Future<Directory> dir() async {
-    final d = Directory(p.join((await getApplicationDocumentsDirectory()).path, 'Motorshop Backups'));
+    final d = Directory(
+      p.join(
+        (await getApplicationDocumentsDirectory()).path,
+        'Motorshop Backups',
+      ),
+    );
     await d.create(recursive: true);
     return d;
   }
 
-  static Future<File> liveDbFile() async =>
-      File(p.join((await getApplicationDocumentsDirectory()).path, 'motorshop.sqlite'));
+  static Future<File> liveDbFile() async => File(
+    p.join((await getApplicationDocumentsDirectory()).path, 'motorshop.sqlite'),
+  );
 
   static Future<List<File>> list() async {
-    final files = (await dir()).listSync().whereType<File>().where((f) => f.path.endsWith('.sqlite')).toList()
-      ..sort((a, b) => b.path.compareTo(a.path));
+    final files =
+        (await dir())
+            .listSync()
+            .whereType<File>()
+            .where((f) => f.path.endsWith('.sqlite'))
+            .toList()
+          ..sort((a, b) => b.path.compareTo(a.path));
     return files;
   }
 
   static Future<File> create({String tag = 'manual'}) async {
-    final name = 'motorshop_${DateFormat('yyyyMMdd_HHmmss').format(DateTime.now())}_$tag.sqlite';
+    final name =
+        'motorshop_${DateFormat('yyyyMMdd_HHmmss').format(DateTime.now())}_$tag.sqlite';
     final file = File(p.join((await dir()).path, name));
     await db.backupTo(file.path);
     await _prune();
@@ -37,7 +49,8 @@ class Backups {
   static Future<void> autoDaily() async {
     final today = DateFormat('yyyyMMdd').format(DateTime.now());
     final existing = await list();
-    if (existing.any((f) => p.basename(f.path).startsWith('motorshop_$today'))) return;
+    if (existing.any((f) => p.basename(f.path).startsWith('motorshop_$today')))
+      return;
     await create(tag: 'auto');
   }
 
