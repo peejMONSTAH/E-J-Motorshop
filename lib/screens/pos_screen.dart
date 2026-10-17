@@ -168,6 +168,7 @@ class _PosScreenState extends State<PosScreen> {
     await showDialog(
       context: context,
       builder: (ctx) => ContentDialog(
+        constraints: const BoxConstraints(maxWidth: 560),
         title: const Text('Sale complete'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
