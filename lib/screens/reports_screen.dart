@@ -181,51 +181,75 @@ class _ReportsScreenState extends State<ReportsScreen> {
           return ListView(
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
             children: [
-              Row(
-                children: [
-                  _Kpi('Net sales', peso.format(r.revenue)),
-                  const SizedBox(width: 16),
-                  _Kpi(
-                    'Gross profit',
-                    peso.format(r.profit),
-                    sub: r.revenue > 0
-                        ? '${(r.profit / r.revenue * 100).toStringAsFixed(1)}% margin'
-                        : null,
-                  ),
-                  const SizedBox(width: 16),
-                  _Kpi('Cost of goods', peso.format(r.cogs)),
-                  const SizedBox(width: 16),
-                  _Kpi(
-                    'Transactions',
-                    '${r.transactions}',
-                    sub: r.transactions > 0
-                        ? 'avg ${peso.format(r.revenue / r.transactions)}'
-                        : null,
-                  ),
-                  const SizedBox(width: 16),
-                  _Kpi('Discounts given', peso.format(r.discounts)),
-                ],
+              // Each row uses IntrinsicHeight + stretch so cards side by side share one height.
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _Kpi(
+                      'Net sales',
+                      peso.format(r.revenue),
+                      sub:
+                          '${r.sales.length} POS · ${r.invoiceCount} invoice${r.invoiceCount == 1 ? '' : 's'}',
+                    ),
+                    const SizedBox(width: 16),
+                    _Kpi(
+                      'Gross profit',
+                      peso.format(r.profit),
+                      sub: r.revenue > 0
+                          ? '${(r.profit / r.revenue * 100).toStringAsFixed(1)}% margin'
+                          : 'no sales yet',
+                    ),
+                    const SizedBox(width: 16),
+                    _Kpi(
+                      'Cost of goods',
+                      peso.format(r.cogs),
+                      sub:
+                          '${r.lines.fold<int>(0, (s, l) => s + l.qty)} units sold',
+                    ),
+                    const SizedBox(width: 16),
+                    _Kpi(
+                      'Transactions',
+                      '${r.transactions}',
+                      sub: r.transactions > 0
+                          ? 'avg ${peso.format(r.revenue / r.transactions)}'
+                          : 'no sales yet',
+                    ),
+                    const SizedBox(width: 16),
+                    _Kpi(
+                      'Discounts given',
+                      peso.format(r.discounts),
+                      sub: r.gross > 0 && r.discounts > 0
+                          ? '${(r.discounts / r.gross * 100).toStringAsFixed(1)}% of gross sales'
+                          : 'none this period',
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 16),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    flex: 3,
-                    child: _DailyChart(range: range, lines: r.lines),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(flex: 2, child: _sideStats(r)),
-                ],
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: _DailyChart(range: range, lines: r.lines),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(flex: 2, child: _sideStats(r)),
+                  ],
+                ),
               ),
               const SizedBox(height: 16),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: _topProducts(r)),
-                  const SizedBox(width: 16),
-                  Expanded(child: _slowMovers(r)),
-                ],
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: _topProducts(r)),
+                    const SizedBox(width: 16),
+                    Expanded(child: _slowMovers(r)),
+                  ],
+                ),
               ),
             ],
           );
