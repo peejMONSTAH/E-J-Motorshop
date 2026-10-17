@@ -32,39 +32,53 @@ class DashboardScreen extends StatelessWidget {
           return ListView(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
             children: [
-              Row(
-                children: [
-                  _Stat('Products', '${items.length}', FluentIcons.product),
-                  const SizedBox(width: 16),
-                  _Stat(
-                    'Stock value (cost)',
-                    peso.format(costValue),
-                    FluentIcons.money,
-                  ),
-                  const SizedBox(width: 16),
-                  StreamBuilder<List<Sale>>(
-                    stream: db.watchTodaySales(),
-                    builder: (_, s) => _Stat(
-                      "Today's POS sales",
-                      peso.format(
-                        (s.data ?? const <Sale>[]).fold<double>(
-                          0,
-                          (a, b) => a + b.total,
-                        ),
-                      ),
-                      FluentIcons.shopping_cart,
+              // IntrinsicHeight + stretch: all four cards take the tallest card's height.
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _Stat(
+                      'Products',
+                      '${items.length}',
+                      FluentIcons.product,
                       sub:
-                          '${s.data?.length ?? 0} receipts · retail stock ${peso.format(retailValue)}',
+                          '${items.fold<int>(0, (s, p) => s + p.quantity)} units in stock',
                     ),
-                  ),
-                  const SizedBox(width: 16),
-                  _Stat(
-                    'Low / out of stock',
-                    '${low.length - out} / $out',
-                    FluentIcons.warning,
-                    alert: low.isNotEmpty,
-                  ),
-                ],
+                    const SizedBox(width: 16),
+                    _Stat(
+                      'Stock value (cost)',
+                      peso.format(costValue),
+                      FluentIcons.money,
+                      sub: 'Retail ${peso.format(retailValue)}',
+                    ),
+                    const SizedBox(width: 16),
+                    StreamBuilder<List<Sale>>(
+                      stream: db.watchTodaySales(),
+                      builder: (_, s) => _Stat(
+                        "Today's POS sales",
+                        peso.format(
+                          (s.data ?? const <Sale>[]).fold<double>(
+                            0,
+                            (a, b) => a + b.total,
+                          ),
+                        ),
+                        FluentIcons.shopping_cart,
+                        sub: () {
+                          final n = s.data?.length ?? 0;
+                          return '$n receipt${n == 1 ? '' : 's'}';
+                        }(),
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    _Stat(
+                      'Low / out of stock',
+                      '${low.length - out} / $out',
+                      FluentIcons.warning,
+                      alert: low.isNotEmpty,
+                      sub: low.isEmpty ? 'All stocked' : 'Reorder soon',
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 24),
               Panel(
