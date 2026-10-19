@@ -67,6 +67,13 @@ class Sales extends Table {
   RealColumn get changeGiven => real().withDefault(const Constant(0))();
   TextColumn get cashier => text().nullable()();
   DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
+  // v5
+  TextColumn get status =>
+      text().withDefault(const Constant('completed'))(); // completed | void
+  IntColumn get shiftId => integer().nullable()();
+  TextColumn get voidReason => text().nullable()();
+  TextColumn get voidedBy => text().nullable()();
+  DateTimeColumn get voidedAt => dateTime().nullable()();
 }
 
 class SaleItems extends Table {
@@ -75,8 +82,85 @@ class SaleItems extends Table {
   IntColumn get productId => integer().references(Products, #id)();
   TextColumn get name => text()(); // copied so old receipts stay correct
   IntColumn get qty => integer()();
-  RealColumn get unitPrice => real()();
+  RealColumn get unitPrice =>
+      real()(); // price actually charged (after overrides)
   RealColumn get unitCost => real()();
+  // v5
+  RealColumn get lineDiscount =>
+      real().withDefault(const Constant(0))(); // peso amount off this line
+  IntColumn get returnedQty => integer().withDefault(const Constant(0))();
+}
+
+/// How a sale was paid. Several rows = split payment. Cash rows hold the
+/// amount applied to the sale (tendered minus change).
+class SalePayments extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get saleId => integer().references(Sales, #id)();
+  TextColumn get method => text()(); // cash | gcash | card | account
+  RealColumn get amount => real()();
+  TextColumn get reference => text().nullable()();
+}
+
+/// Parked carts, stored as JSON so they survive a restart.
+class HeldSales extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get label => text()();
+  TextColumn get data => text()();
+  TextColumn get cashier => text().nullable()();
+  DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
+}
+
+class Refunds extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get refundNo => text().unique()();
+  IntColumn get saleId => integer().references(Sales, #id)();
+  RealColumn get amount => real()();
+  TextColumn get method => text()(); // cash | gcash | card
+  TextColumn get reason => text().nullable()();
+  TextColumn get byUser => text().nullable()();
+  IntColumn get shiftId => integer().nullable()();
+  DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
+}
+
+class RefundItems extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get refundId => integer().references(Refunds, #id)();
+  IntColumn get saleItemId => integer().references(SaleItems, #id)();
+  IntColumn get productId => integer().references(Products, #id)();
+  IntColumn get qty => integer()();
+  RealColumn get amount => real()();
+}
+
+/// A cashier shift: the cash drawer from opening count to closing count.
+class Shifts extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  DateTimeColumn get openedAt => dateTime().withDefault(currentDateAndTime)();
+  TextColumn get openedBy => text().nullable()();
+  RealColumn get openingCash => real()();
+  DateTimeColumn get closedAt => dateTime().nullable()();
+  TextColumn get closedBy => text().nullable()();
+  RealColumn get expectedCash => real().nullable()();
+  RealColumn get countedCash => real().nullable()();
+  TextColumn get notes => text().nullable()();
+}
+
+/// Every change to the cash in the drawer during a shift (signed amounts).
+class CashMovements extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get shiftId => integer().references(Shifts, #id)();
+  TextColumn get type => text()(); // sale | refund | void | in | out
+  RealColumn get amount => real()();
+  TextColumn get note => text().nullable()();
+  TextColumn get byUser => text().nullable()();
+  DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
+}
+
+class AuditLogs extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  DateTimeColumn get at => dateTime().withDefault(currentDateAndTime)();
+  TextColumn get byUser => text().nullable()();
+  TextColumn get action => text()();
+  TextColumn get details => text().nullable()();
 }
 
 class Customers extends Table {
@@ -159,11 +243,58 @@ class Settings extends Table {
 }
 
 class CartLine {
-  CartLine(this.product, this.qty);
-  final Product product;
+  CartLine(this.product, this.qty, {double? unitPrice, this.lineDiscount = 0})
+    : unitPrice = unitPrice ?? product.sellPrice;
+  Product product;
   int qty;
-  double get total => product.sellPrice * qty;
+  double unitPrice;
+  double lineDiscount; // pesos off the whole line
+  double get gross => unitPrice * qty;
+  double get total => (gross - lineDiscount).clamp(0, double.infinity);
+  bool get priceChanged => (unitPrice - product.sellPrice).abs() > 0.004;
+
+  Map<String, dynamic> toJson() => {
+    'productId': product.id,
+    'qty': qty,
+    'unitPrice': unitPrice,
+    'lineDiscount': lineDiscount,
+  };
 }
+
+class PaymentLine {
+  PaymentLine(this.method, this.amount, {this.reference});
+  final String method; // cash | gcash | card | account
+  final double amount; // applied to the sale (cash: excludes change)
+  final String? reference;
+}
+
+/// Totals for one shift, used on screen and on the Z-report.
+class ShiftSummary {
+  ShiftSummary({
+    required this.shift,
+    required this.byType,
+    required this.byMethod,
+    required this.salesCount,
+    required this.salesTotal,
+    required this.voidCount,
+    required this.refundCount,
+    required this.refundTotal,
+  });
+  final Shift shift;
+  final Map<String, double>
+  byType; // cash movement totals: sale/refund/void/in/out
+  final Map<String, double> byMethod; // sale payments: cash/gcash/card/account
+  final int salesCount;
+  final double salesTotal;
+  final int voidCount;
+  final int refundCount;
+  final double refundTotal;
+  double get expectedCash =>
+      shift.openingCash + byType.values.fold<double>(0, (a, b) => a + b);
+}
+
+/// Rounds to centavos so totals never show 0.30000000004.
+double money(double v) => (v * 100).roundToDouble() / 100;
 
 class DraftLine {
   DraftLine({
@@ -198,6 +329,13 @@ String hashPin(String pin) =>
     PurchaseOrderItems,
     Users,
     Settings,
+    SalePayments,
+    HeldSales,
+    Refunds,
+    RefundItems,
+    Shifts,
+    CashMovements,
+    AuditLogs,
   ],
 )
 class AppDatabase extends _$AppDatabase {
@@ -205,7 +343,7 @@ class AppDatabase extends _$AppDatabase {
     : super(executor ?? driftDatabase(name: 'motorshop'));
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -222,7 +360,8 @@ class AppDatabase extends _$AppDatabase {
         await m.addColumn(suppliers, suppliers.contactPerson);
         await m.addColumn(suppliers, suppliers.email);
         await m.addColumn(suppliers, suppliers.notes);
-        await m.addColumn(sales, sales.cashier);
+        // sales was created with all its columns if it didn't exist before v2.
+        if (from >= 2) await m.addColumn(sales, sales.cashier);
         for (final t in <TableInfo>[
           customers,
           invoices,
@@ -235,6 +374,33 @@ class AppDatabase extends _$AppDatabase {
         ]) {
           await m.createTable(t);
         }
+      }
+      if (from < 5) {
+        if (from >= 2) {
+          await m.addColumn(sales, sales.status);
+          await m.addColumn(sales, sales.shiftId);
+          await m.addColumn(sales, sales.voidReason);
+          await m.addColumn(sales, sales.voidedBy);
+          await m.addColumn(sales, sales.voidedAt);
+          await m.addColumn(saleItems, saleItems.lineDiscount);
+          await m.addColumn(saleItems, saleItems.returnedQty);
+        }
+        for (final t in <TableInfo>[
+          salePayments,
+          heldSales,
+          refunds,
+          refundItems,
+          shifts,
+          cashMovements,
+          auditLogs,
+        ]) {
+          await m.createTable(t);
+        }
+        // Older sales had one method each; give them a matching payment row.
+        await customStatement(
+          'INSERT INTO sale_payments (sale_id, method, amount) '
+          'SELECT id, payment_method, total FROM sales',
+        );
       }
     },
     beforeOpen: (details) async {
@@ -367,31 +533,73 @@ class AppDatabase extends _$AppDatabase {
 
   // ---------- POS ----------
 
-  /// Saves the sale, its items and lowers stock in one transaction.
+  /// Saves a sale in one transaction: items, payments, stock, cash drawer and
+  /// (if part is charged to an account) an unpaid invoice for the customer.
+  ///
+  /// [payments] must add up to the total. A cash payment's amount is what goes
+  /// into the drawer; [cashTendered] is what the customer handed over.
   Future<Sale> checkout({
     required List<CartLine> cart,
     required double discount,
-    required String paymentMethod,
-    required double amountPaid,
+    required List<PaymentLine> payments,
+    double cashTendered = 0,
     String? customerName,
+    int? customerId,
     String? cashier,
+    int? shiftId,
   }) {
     return transaction(() async {
-      final subtotal = cart.fold<double>(0, (s, l) => s + l.total);
-      final total = subtotal - discount;
-      final receiptNo = await _nextDailyNo(sales, sales.createdAt, '');
+      if (cart.isEmpty) throw StateError('The cart is empty.');
+      final subtotal = money(cart.fold<double>(0, (s, l) => s + l.total));
+      final disc = money(discount.clamp(0, subtotal).toDouble());
+      final total = money(subtotal - disc);
+      final paid = money(payments.fold<double>(0, (s, p) => s + p.amount));
+      if ((paid - total).abs() > 0.009) {
+        throw StateError(
+          'Payments (${paid.toStringAsFixed(2)}) do not match the total (${total.toStringAsFixed(2)}).',
+        );
+      }
+      final onAccount = money(
+        payments
+            .where((p) => p.method == 'account')
+            .fold<double>(0, (s, p) => s + p.amount),
+      );
+      if (onAccount > 0 && customerId == null) {
+        throw StateError('Choose a customer to charge to an account.');
+      }
+      final cashApplied = money(
+        payments
+            .where((p) => p.method == 'cash')
+            .fold<double>(0, (s, p) => s + p.amount),
+      );
+      if (cashApplied > 0 && cashTendered + 0.009 < cashApplied) {
+        throw StateError('Cash received is less than the cash amount due.');
+      }
+      // Re-check stock inside the transaction so two counters can't oversell.
+      for (final l in cart) {
+        final p = await (select(
+          products,
+        )..where((x) => x.id.equals(l.product.id))).getSingle();
+        if (p.quantity < l.qty) {
+          throw StateError('Only ${p.quantity} of ${p.name} left in stock.');
+        }
+      }
 
+      final methods = payments.map((p) => p.method).toSet();
+      final receiptNo = await _nextDailyNo(sales, sales.createdAt, '');
+      final change = cashApplied > 0 ? money(cashTendered - cashApplied) : 0.0;
       final saleId = await into(sales).insert(
         SalesCompanion.insert(
           receiptNo: receiptNo,
           customerName: Value(customerName),
           subtotal: subtotal,
-          discount: Value(discount),
+          discount: Value(disc),
           total: total,
-          paymentMethod: paymentMethod,
-          amountPaid: amountPaid,
-          changeGiven: Value(paymentMethod == 'cash' ? amountPaid - total : 0),
+          paymentMethod: methods.length == 1 ? methods.first : 'split',
+          amountPaid: money(total - onAccount + change),
+          changeGiven: Value(change),
           cashier: Value(cashier),
+          shiftId: Value(shiftId),
         ),
       );
 
@@ -402,8 +610,11 @@ class AppDatabase extends _$AppDatabase {
             productId: l.product.id,
             name: l.product.name,
             qty: l.qty,
-            unitPrice: l.product.sellPrice,
+            unitPrice: money(l.unitPrice),
             unitCost: l.product.costPrice,
+            lineDiscount: Value(
+              money(l.lineDiscount.clamp(0, l.gross).toDouble()),
+            ),
           ),
         );
         await moveStock(
@@ -413,23 +624,469 @@ class AppDatabase extends _$AppDatabase {
           note: 'Receipt $receiptNo',
         );
       }
-      return (select(sales)..where((s) => s.id.equals(saleId))).getSingle();
+      for (final p in payments.where((p) => p.amount > 0)) {
+        await into(salePayments).insert(
+          SalePaymentsCompanion.insert(
+            saleId: saleId,
+            method: p.method,
+            amount: money(p.amount),
+            reference: Value(p.reference),
+          ),
+        );
+      }
+      if (cashApplied > 0 && shiftId != null) {
+        await _cash(
+          shiftId,
+          'sale',
+          cashApplied,
+          'Receipt $receiptNo',
+          cashier,
+        );
+      }
+
+      final sale = await (select(
+        sales,
+      )..where((s) => s.id.equals(saleId))).getSingle();
+      if (onAccount > 0) {
+        await _invoiceForSale(
+          sale,
+          customerId!,
+          amountPaid: money(total - onAccount),
+          note: 'Charged to account from receipt $receiptNo',
+        );
+      }
+      return sale;
     });
   }
 
   Future<List<SaleItem>> itemsOf(int saleId) =>
       (select(saleItems)..where((i) => i.saleId.equals(saleId))).get();
 
+  Future<List<SalePayment>> paymentsOf(int saleId) =>
+      (select(salePayments)..where((p) => p.saleId.equals(saleId))).get();
+
+  Future<List<Refund>> refundsOf(int saleId) =>
+      (select(refunds)
+            ..where((r) => r.saleId.equals(saleId))
+            ..orderBy([(r) => OrderingTerm(expression: r.createdAt)]))
+          .get();
+
+  Future<Invoice?> invoiceOfSale(int saleId) =>
+      (select(invoices)..where(
+            (i) => i.saleId.equals(saleId) & i.status.equals('void').not(),
+          ))
+          .getSingleOrNull();
+
+  Future<Sale?> saleByReceipt(String receiptNo) => (select(
+    sales,
+  )..where((s) => s.receiptNo.equals(receiptNo.trim()))).getSingleOrNull();
+
+  /// Completed (not voided) sales made today.
   Stream<List<Sale>> watchTodaySales() {
     final now = DateTime.now();
     return (select(sales)
           ..where(
-            (s) => s.createdAt.isBiggerOrEqualValue(
-              DateTime(now.year, now.month, now.day),
-            ),
+            (s) =>
+                s.createdAt.isBiggerOrEqualValue(
+                  DateTime(now.year, now.month, now.day),
+                ) &
+                s.status.equals('completed'),
           )
           ..orderBy([(s) => OrderingTerm.desc(s.createdAt)]))
         .watch();
+  }
+
+  /// All sales (including voided) in a date range, newest first, for the receipts list.
+  Stream<List<Sale>> watchSales(DateTime from, DateTime to) =>
+      (select(sales)
+            ..where(
+              (s) =>
+                  s.createdAt.isBiggerOrEqualValue(from) &
+                  s.createdAt.isSmallerThanValue(to),
+            )
+            ..orderBy([(s) => OrderingTerm.desc(s.createdAt)]))
+          .watch();
+
+  /// What one unit of a sale line actually brought in, after its line
+  /// discount and its share of the whole-sale discount.
+  static double netUnit(Sale sale, SaleItem i) {
+    final lineNet = i.unitPrice * i.qty - i.lineDiscount;
+    final orderFactor = sale.subtotal > 0
+        ? (1 - sale.discount / sale.subtotal)
+        : 1.0;
+    return i.qty == 0 ? 0 : lineNet / i.qty * orderFactor;
+  }
+
+  /// Voids a whole sale: stock goes back, cash leaves the drawer, any account
+  /// invoice is voided. Not allowed once part of the sale was refunded.
+  Future<void> voidSale(
+    Sale sale, {
+    required String reason,
+    String? by,
+    int? shiftId,
+  }) {
+    return transaction(() async {
+      final fresh = await (select(
+        sales,
+      )..where((s) => s.id.equals(sale.id))).getSingle();
+      if (fresh.status == 'void')
+        throw StateError('This sale is already void.');
+      final items = await itemsOf(sale.id);
+      if (items.any((i) => i.returnedQty > 0)) {
+        throw StateError(
+          'Part of this sale was already returned. Refund the remaining items instead.',
+        );
+      }
+      final cashPaid = money(
+        (await paymentsOf(sale.id))
+            .where((p) => p.method == 'cash')
+            .fold<double>(0, (s, p) => s + p.amount),
+      );
+      if (cashPaid > 0 && shiftId == null) {
+        throw StateError(
+          'Open a shift first: the cash for this sale has to come out of the drawer.',
+        );
+      }
+      for (final i in items) {
+        await moveStock(
+          i.productId,
+          'return',
+          i.qty,
+          note: 'Void receipt ${sale.receiptNo}',
+        );
+      }
+      await (update(sales)..where((s) => s.id.equals(sale.id))).write(
+        SalesCompanion(
+          status: const Value('void'),
+          voidReason: Value(reason),
+          voidedBy: Value(by),
+          voidedAt: Value(DateTime.now()),
+        ),
+      );
+      if (cashPaid > 0) {
+        await _cash(
+          shiftId!,
+          'void',
+          -cashPaid,
+          'Void receipt ${sale.receiptNo}',
+          by,
+        );
+      }
+      final inv = await invoiceOfSale(sale.id);
+      if (inv != null) {
+        await (update(invoices)..where((i) => i.id.equals(inv.id))).write(
+          const InvoicesCompanion(status: Value('void')),
+        );
+      }
+      await audit(
+        by,
+        'Void sale',
+        'Receipt ${sale.receiptNo} · ${sale.total.toStringAsFixed(2)} · $reason',
+      );
+    });
+  }
+
+  /// Returns items from a sale. [qtyBySaleItem] maps sale item id -> qty returned.
+  /// Stock goes back; the refund is paid out by [method].
+  Future<Refund> returnItems(
+    Sale sale,
+    Map<int, int> qtyBySaleItem, {
+    required String method,
+    String? reason,
+    String? by,
+    int? shiftId,
+  }) {
+    return transaction(() async {
+      final fresh = await (select(
+        sales,
+      )..where((s) => s.id.equals(sale.id))).getSingle();
+      if (fresh.status == 'void') throw StateError('This sale is void.');
+      if (await invoiceOfSale(sale.id) != null) {
+        throw StateError(
+          'This sale was charged to an account. Adjust or void its invoice in Invoices instead.',
+        );
+      }
+      if (method == 'cash' && shiftId == null) {
+        throw StateError(
+          'Open a shift first: the cash refund comes out of the drawer.',
+        );
+      }
+      final items = {for (final i in await itemsOf(sale.id)) i.id: i};
+      var total = 0.0;
+      final lines = <(SaleItem, int, double)>[];
+      for (final e in qtyBySaleItem.entries) {
+        if (e.value <= 0) continue;
+        final i = items[e.key];
+        if (i == null) throw StateError('Item is not part of this sale.');
+        if (e.value > i.qty - i.returnedQty) {
+          throw StateError(
+            'Only ${i.qty - i.returnedQty} of ${i.name} can still be returned.',
+          );
+        }
+        final amount = money(netUnit(fresh, i) * e.value);
+        total += amount;
+        lines.add((i, e.value, amount));
+      }
+      if (lines.isEmpty)
+        throw StateError('Choose at least one item to return.');
+      total = money(total);
+
+      final no = await _nextDailyNo(refunds, refunds.createdAt, 'R-');
+      final refundId = await into(refunds).insert(
+        RefundsCompanion.insert(
+          refundNo: no,
+          saleId: sale.id,
+          amount: total,
+          method: method,
+          reason: Value(reason),
+          byUser: Value(by),
+          shiftId: Value(shiftId),
+        ),
+      );
+      for (final (i, q, amount) in lines) {
+        await into(refundItems).insert(
+          RefundItemsCompanion.insert(
+            refundId: refundId,
+            saleItemId: i.id,
+            productId: i.productId,
+            qty: q,
+            amount: amount,
+          ),
+        );
+        await (update(saleItems)..where((x) => x.id.equals(i.id))).write(
+          SaleItemsCompanion(returnedQty: Value(i.returnedQty + q)),
+        );
+        await moveStock(
+          i.productId,
+          'return',
+          q,
+          note: 'Refund $no (receipt ${sale.receiptNo})',
+        );
+      }
+      if (method == 'cash') {
+        await _cash(shiftId!, 'refund', -total, 'Refund $no', by);
+      }
+      await audit(
+        by,
+        'Refund',
+        '$no for receipt ${sale.receiptNo} · ${total.toStringAsFixed(2)} by $method${reason == null ? '' : ' · $reason'}',
+      );
+      return (select(refunds)..where((r) => r.id.equals(refundId))).getSingle();
+    });
+  }
+
+  Future<List<RefundItem>> refundItemsOf(int refundId) =>
+      (select(refundItems)..where((r) => r.refundId.equals(refundId))).get();
+
+  // ---------- held sales ----------
+
+  Stream<List<HeldSale>> watchHeldSales() => (select(
+    heldSales,
+  )..orderBy([(h) => OrderingTerm(expression: h.createdAt)])).watch();
+
+  Future<int> holdSale(
+    String label,
+    List<CartLine> cart, {
+    String? cashier,
+    String? customer,
+  }) => into(heldSales).insert(
+    HeldSalesCompanion.insert(
+      label: label,
+      data: jsonEncode({
+        'customer': customer,
+        'lines': [for (final l in cart) l.toJson()],
+      }),
+      cashier: Value(cashier),
+    ),
+  );
+
+  Future<void> deleteHeldSale(int id) =>
+      (delete(heldSales)..where((h) => h.id.equals(id))).go();
+
+  // ---------- shifts & cash drawer ----------
+
+  Stream<Shift?> watchOpenShift() =>
+      (select(shifts)
+            ..where((s) => s.closedAt.isNull())
+            ..orderBy([(s) => OrderingTerm.desc(s.openedAt)])
+            ..limit(1))
+          .watchSingleOrNull();
+
+  Future<Shift?> openShift() =>
+      (select(shifts)
+            ..where((s) => s.closedAt.isNull())
+            ..orderBy([(s) => OrderingTerm.desc(s.openedAt)])
+            ..limit(1))
+          .getSingleOrNull();
+
+  Future<Shift> startShift(double openingCash, {String? by}) =>
+      transaction(() async {
+        if (await openShift() != null)
+          throw StateError('A shift is already open.');
+        final id = await into(shifts).insert(
+          ShiftsCompanion.insert(
+            openingCash: money(openingCash),
+            openedBy: Value(by),
+          ),
+        );
+        await audit(
+          by,
+          'Open shift',
+          'Opening cash ${openingCash.toStringAsFixed(2)}',
+        );
+        return (select(shifts)..where((s) => s.id.equals(id))).getSingle();
+      });
+
+  Future<void> _cash(
+    int shiftId,
+    String type,
+    double amount,
+    String? note,
+    String? by,
+  ) => into(cashMovements).insert(
+    CashMovementsCompanion.insert(
+      shiftId: shiftId,
+      type: type,
+      amount: money(amount),
+      note: Value(note),
+      byUser: Value(by),
+    ),
+  );
+
+  /// Cash put into (positive) or taken out of (negative) the drawer by hand.
+  Future<void> cashInOut(
+    int shiftId,
+    double amount,
+    String note, {
+    String? by,
+  }) async {
+    await _cash(shiftId, amount >= 0 ? 'in' : 'out', amount, note, by);
+    await audit(
+      by,
+      amount >= 0 ? 'Cash in' : 'Cash out',
+      '${amount.abs().toStringAsFixed(2)} · $note',
+    );
+  }
+
+  Future<List<CashMovement>> cashMovementsOf(int shiftId) =>
+      (select(cashMovements)
+            ..where((c) => c.shiftId.equals(shiftId))
+            ..orderBy([(c) => OrderingTerm(expression: c.createdAt)]))
+          .get();
+
+  Future<ShiftSummary> shiftSummary(Shift shift) async {
+    final byType = <String, double>{};
+    for (final c in await cashMovementsOf(shift.id)) {
+      byType[c.type] = money((byType[c.type] ?? 0) + c.amount);
+    }
+    final shiftSales = await (select(
+      sales,
+    )..where((s) => s.shiftId.equals(shift.id))).get();
+    final done = shiftSales.where((s) => s.status == 'completed').toList();
+    final byMethod = <String, double>{};
+    for (final s in done) {
+      for (final p in await paymentsOf(s.id)) {
+        byMethod[p.method] = money((byMethod[p.method] ?? 0) + p.amount);
+      }
+    }
+    final shiftRefunds = await (select(
+      refunds,
+    )..where((r) => r.shiftId.equals(shift.id))).get();
+    return ShiftSummary(
+      shift: shift,
+      byType: byType,
+      byMethod: byMethod,
+      salesCount: done.length,
+      salesTotal: money(done.fold<double>(0, (a, s) => a + s.total)),
+      voidCount: shiftSales.length - done.length,
+      refundCount: shiftRefunds.length,
+      refundTotal: money(shiftRefunds.fold<double>(0, (a, r) => a + r.amount)),
+    );
+  }
+
+  Future<Shift> closeShift(
+    Shift shift,
+    double counted, {
+    String? notes,
+    String? by,
+  }) => transaction(() async {
+    final s = await shiftSummary(shift);
+    await (update(shifts)..where((x) => x.id.equals(shift.id))).write(
+      ShiftsCompanion(
+        closedAt: Value(DateTime.now()),
+        closedBy: Value(by),
+        expectedCash: Value(money(s.expectedCash)),
+        countedCash: Value(money(counted)),
+        notes: Value(notes),
+      ),
+    );
+    final diff = money(counted - s.expectedCash);
+    await audit(
+      by,
+      'Close shift',
+      'Expected ${s.expectedCash.toStringAsFixed(2)}, counted ${counted.toStringAsFixed(2)}, difference ${diff.toStringAsFixed(2)}',
+    );
+    return (select(shifts)..where((x) => x.id.equals(shift.id))).getSingle();
+  });
+
+  Future<List<Shift>> recentShifts({int limit = 30}) =>
+      (select(shifts)
+            ..orderBy([(s) => OrderingTerm.desc(s.openedAt)])
+            ..limit(limit))
+          .get();
+
+  // ---------- audit, admin approval, quick picks ----------
+
+  Future<void> audit(String? by, String action, [String? details]) =>
+      into(auditLogs).insert(
+        AuditLogsCompanion.insert(
+          action: action,
+          byUser: Value(by),
+          details: Value(details),
+        ),
+      );
+
+  Stream<List<AuditLog>> watchAudit({int limit = 300}) =>
+      (select(auditLogs)
+            ..orderBy([(a) => OrderingTerm.desc(a.at)])
+            ..limit(limit))
+          .watch();
+
+  /// The active admin with this PIN, if any (for manager approval at the counter).
+  Future<User?> adminWithPin(String pin) =>
+      (select(users)
+            ..where(
+              (u) =>
+                  u.role.equals('admin') &
+                  u.active.equals(true) &
+                  u.pinHash.equals(hashPin(pin)),
+            )
+            ..limit(1))
+          .getSingleOrNull();
+
+  /// Product ids by units sold in the last [days] days, best first.
+  Future<List<int>> topSellerIds({int days = 30, int limit = 12}) async {
+    final rows = await customSelect(
+      'SELECT si.product_id AS pid, SUM(si.qty - si.returned_qty) AS n '
+      'FROM sale_items si JOIN sales s ON s.id = si.sale_id '
+      "WHERE s.status = 'completed' AND s.created_at >= ? "
+      'GROUP BY si.product_id HAVING n > 0 ORDER BY n DESC LIMIT ?',
+      variables: [
+        Variable.withDateTime(DateTime.now().subtract(Duration(days: days))),
+        Variable.withInt(limit),
+      ],
+      readsFrom: {sales, saleItems},
+    ).get();
+    return [for (final r in rows) r.read<int>('pid')];
+  }
+
+  Future<int> ensureCategory(String name) async {
+    final n = name.trim();
+    final existing = await (select(
+      categories,
+    )..where((c) => c.name.equals(n))).getSingleOrNull();
+    return existing?.id ??
+        into(categories).insert(CategoriesCompanion.insert(name: n));
   }
 
   /// e.g. 261017-0003 (or INV-261017-0003 with a prefix), counting per day.
@@ -545,13 +1202,34 @@ class AppDatabase extends _$AppDatabase {
     });
   }
 
+  /// A paid invoice for a finished POS sale (the "Make invoice" button).
+  /// Returns the existing one if this sale already has an invoice.
   Future<Invoice> invoiceFromSale(Sale sale) async {
-    final items = await itemsOf(sale.id);
+    final existing = await invoiceOfSale(sale.id);
+    if (existing != null) return existing;
     final customerId = await findOrCreateCustomer(
       sale.customerName ?? 'Walk-in customer',
     );
+    return _invoiceForSale(
+      sale,
+      customerId,
+      amountPaid: sale.total,
+      note: 'From receipt ${sale.receiptNo}',
+    );
+  }
+
+  Future<Invoice> _invoiceForSale(
+    Sale sale,
+    int customerId, {
+    required double amountPaid,
+    String? note,
+  }) async {
+    final items = await itemsOf(sale.id);
     final vat = double.tryParse((await allSettings())['vatRate'] ?? '') ?? 0;
     final productsById = {for (final p in await allProducts()) p.id: p};
+    final lineDiscounts = items.fold<double>(0, (s, i) => s + i.lineDiscount);
+    final pays = await paymentsOf(sale.id);
+    final nonAccount = pays.where((p) => p.method != 'account');
     return createInvoice(
       customerId: customerId,
       lines: [
@@ -563,13 +1241,25 @@ class AppDatabase extends _$AppDatabase {
             unitPrice: i.unitPrice,
           ),
       ],
-      discount: sale.discount,
+      discount: money(sale.discount + lineDiscounts),
       vatRate: vat,
-      dueDate: sale.createdAt,
-      amountPaid: sale.total,
-      paymentMethod: sale.paymentMethod,
+      dueDate: amountPaid + 0.005 >= sale.total
+          ? sale.createdAt
+          : sale.createdAt.add(
+              Duration(
+                days:
+                    int.tryParse((await allSettings())['termsDays'] ?? '') ??
+                    30,
+              ),
+            ),
+      amountPaid: amountPaid,
+      paymentMethod: nonAccount.isEmpty
+          ? 'cash'
+          : (nonAccount.map((p) => p.method).toSet().length == 1
+                ? nonAccount.first.method
+                : 'split'),
       fromSale: sale.id,
-      notes: 'From receipt ${sale.receiptNo}',
+      notes: note,
     );
   }
 
@@ -739,45 +1429,82 @@ class AppDatabase extends _$AppDatabase {
 
   // ---------- reports ----------
 
-  /// All sold lines (POS + non-POS invoices) within [from, to).
+  /// Everything sold in [from, to): POS sales (not voided, minus returned
+  /// units) and invoices not created from a POS sale. [SoldLine.net] already
+  /// has line and whole-sale discounts taken off.
   Future<List<SoldLine>> soldLines(DateTime from, DateTime to) async {
-    final rows = await customSelect(
-      '''
-      SELECT si.product_id AS pid, si.name AS name, si.qty AS qty, si.unit_price AS price,
-             si.unit_cost AS cost, s.created_at AS at
-        FROM sale_items si JOIN sales s ON s.id = si.sale_id
-       WHERE s.created_at >= ? AND s.created_at < ?
-      UNION ALL
-      SELECT ii.product_id, ii.description, ii.qty, ii.unit_price, ii.unit_cost, i.issue_date
-        FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
-       WHERE i.sale_id IS NULL AND i.status != 'void' AND i.issue_date >= ? AND i.issue_date < ?
-    ''',
-      variables: [
-        Variable.withDateTime(from),
-        Variable.withDateTime(to),
-        Variable.withDateTime(from),
-        Variable.withDateTime(to),
-      ],
-      readsFrom: {sales, saleItems, invoices, invoiceItems},
-    ).get();
-    return [
-      for (final r in rows)
-        SoldLine(
-          productId: r.read<int?>('pid'),
-          name: r.read<String>('name'),
-          qty: r.read<int>('qty'),
-          price: r.read<double>('price'),
-          cost: r.read<double>('cost'),
-          at: r.read<DateTime>('at'),
-        ),
-    ];
+    final out = <SoldLine>[];
+    for (final s in await salesBetween(from, to)) {
+      for (final i in await itemsOf(s.id)) {
+        final q = i.qty - i.returnedQty;
+        if (q <= 0) continue;
+        out.add(
+          SoldLine(
+            productId: i.productId,
+            name: i.name,
+            qty: q,
+            price: i.unitPrice,
+            cost: i.unitCost,
+            net: money(netUnit(s, i) * q),
+            at: s.createdAt,
+          ),
+        );
+      }
+    }
+    final invs =
+        await (select(invoices)..where(
+              (i) =>
+                  i.saleId.isNull() &
+                  i.status.equals('void').not() &
+                  i.issueDate.isBiggerOrEqualValue(from) &
+                  i.issueDate.isSmallerThanValue(to),
+            ))
+            .get();
+    for (final inv in invs) {
+      final factor = inv.subtotal > 0 ? 1 - inv.discount / inv.subtotal : 1.0;
+      for (final i in await invoiceItemsOf(inv.id)) {
+        out.add(
+          SoldLine(
+            productId: i.productId,
+            name: i.description,
+            qty: i.qty,
+            price: i.unitPrice,
+            cost: i.unitCost,
+            net: money(i.qty * i.unitPrice * factor),
+            at: inv.issueDate,
+          ),
+        );
+      }
+    }
+    return out;
   }
 
+  /// Completed (not voided) sales in [from, to).
   Future<List<Sale>> salesBetween(DateTime from, DateTime to) =>
       (select(sales)..where(
             (s) =>
                 s.createdAt.isBiggerOrEqualValue(from) &
-                s.createdAt.isSmallerThanValue(to),
+                s.createdAt.isSmallerThanValue(to) &
+                s.status.equals('completed'),
+          ))
+          .get();
+
+  /// POS payment totals by method for completed sales in [from, to).
+  Future<Map<String, double>> paymentTotals(DateTime from, DateTime to) async {
+    final out = <String, double>{};
+    for (final s in await salesBetween(from, to)) {
+      for (final p in await paymentsOf(s.id)) {
+        out[p.method] = money((out[p.method] ?? 0) + p.amount);
+      }
+    }
+    return out;
+  }
+
+  Future<List<Refund>> refundsBetween(DateTime from, DateTime to) =>
+      (select(refunds)..where(
+            (r) =>
+                r.createdAt.isBiggerOrEqualValue(from) &
+                r.createdAt.isSmallerThanValue(to),
           ))
           .get();
 
@@ -799,14 +1526,17 @@ class SoldLine {
     required this.qty,
     required this.price,
     required this.cost,
+    required this.net,
     required this.at,
   });
   final int? productId;
   final String name;
   final int qty;
-  final double price;
+  final double price; // list price per unit as charged
   final double cost;
+  final double net; // what was actually earned for these units
   final DateTime at;
-  double get revenue => qty * price;
-  double get profit => qty * (price - cost);
+  double get gross => qty * price;
+  double get revenue => net;
+  double get profit => net - qty * cost;
 }

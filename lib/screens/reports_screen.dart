@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../data/database.dart';
 import '../main.dart';
 import '../services/labels.dart';
+import '../services/receipt.dart' show methodName;
 import 'ui.dart';
 
 class _Range {
@@ -41,43 +42,48 @@ class _Report {
   _Report({
     required this.lines,
     required this.sales,
-    required this.discounts,
     required this.invoiceCount,
     required this.products,
     required this.openInvoices,
+    required this.byMethod,
+    required this.refunds,
   });
-  final List<SoldLine> lines;
-  final List<Sale> sales;
-  final double discounts;
+  final List<SoldLine> lines; // voided sales excluded, returned units removed
+  final List<Sale> sales; // completed only
   final int invoiceCount;
   final List<Product> products;
   final List<Invoice> openInvoices;
+  final Map<String, double> byMethod;
+  final List<Refund> refunds; // made during the period
 
-  double get gross => lines.fold(0, (s, l) => s + l.revenue);
-  double get revenue => gross - discounts;
+  /// At the prices charged, before any discount.
+  double get gross => lines.fold(0, (s, l) => s + l.gross);
+
+  /// What was actually earned: line and whole-sale discounts already taken off.
+  double get revenue => lines.fold(0, (s, l) => s + l.net);
+  double get discounts => money(gross - revenue);
   double get cogs => lines.fold(0, (s, l) => s + l.qty * l.cost);
   double get profit => revenue - cogs;
   int get transactions => sales.length + invoiceCount;
+  double get refundTotal => refunds.fold(0, (s, r) => s + r.amount);
 }
 
 Future<_Report> _load(_Range r) async {
-  final lines = await db.soldLines(r.from, r.to);
-  final sales = await db.salesBetween(r.from, r.to);
   final inv = await db
       .customSelect(
-        "SELECT COUNT(*) AS c, COALESCE(SUM(discount),0) AS d FROM invoices "
+        "SELECT COUNT(*) AS c FROM invoices "
         "WHERE sale_id IS NULL AND status != 'void' AND issue_date >= ? AND issue_date < ?",
         variables: [Variable.withDateTime(r.from), Variable.withDateTime(r.to)],
       )
       .getSingle();
   return _Report(
-    lines: lines,
-    sales: sales,
-    discounts:
-        sales.fold<double>(0, (s, x) => s + x.discount) + inv.read<double>('d'),
+    lines: await db.soldLines(r.from, r.to),
+    sales: await db.salesBetween(r.from, r.to),
     invoiceCount: inv.read<int>('c'),
     products: await db.allProducts(),
     openInvoices: await db.openInvoices(),
+    byMethod: await db.paymentTotals(r.from, r.to),
+    refunds: await db.refundsBetween(r.from, r.to),
   );
 }
 
@@ -322,10 +328,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   );
 
   Widget _sideStats(_Report r) {
-    final byMethod = <String, double>{};
-    for (final s in r.sales) {
-      byMethod[s.paymentMethod] = (byMethod[s.paymentMethod] ?? 0) + s.total;
-    }
+    final byMethod = r.byMethod;
     final now = DateTime.now();
     final receivable = r.openInvoices.fold<double>(
       0,
@@ -373,7 +376,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
             ),
             if (byMethod.isEmpty) kv('No POS sales', '—'),
             for (final e in byMethod.entries)
-              kv(e.key.toUpperCase(), peso.format(e.value)),
+              kv(methodName(e.key), peso.format(e.value)),
+            if (r.refunds.isNotEmpty)
+              kv(
+                'Refunds paid out (${r.refunds.length})',
+                '−${peso.format(r.refundTotal)}',
+                alert: true,
+              ),
             const SizedBox(height: 8),
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 4, 16, 2),

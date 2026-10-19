@@ -1,7 +1,6 @@
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motorshop/data/database.dart';
 import 'package:motorshop/main.dart';
@@ -10,11 +9,25 @@ import 'package:motorshop/screens/pos_screen.dart';
 void main() {
   setUpAll(() async {
     db = AppDatabase(NativeDatabase.memory());
-    for (final (sku, name, qty) in [('BP-01', 'Brake pad front', 5), ('OIL-1L', 'Engine oil 1L', 3)]) {
-      final id = await db.into(db.products).insert(ProductsCompanion.insert(
-          sku: sku, barcode: 'BC-$sku', name: name, sellPrice: const Value(250)));
+    final brakes = await db.ensureCategory('Brakes');
+    for (final (sku, name, qty, cat) in [
+      ('BP-01', 'Brake pad front', 5, brakes),
+      ('OIL-1L', 'Engine oil 1L', 3, null),
+    ]) {
+      final id = await db
+          .into(db.products)
+          .insert(
+            ProductsCompanion.insert(
+              sku: sku,
+              barcode: 'BC-$sku',
+              name: name,
+              sellPrice: const Value(250),
+              categoryId: Value(cat),
+            ),
+          );
       await db.moveStock(id, 'in', qty);
     }
+    await db.startShift(1000, by: 'Admin');
   });
 
   // pumpAndSettle never finishes here (the text cursor keeps blinking), so pump a fixed second.
@@ -29,7 +42,7 @@ void main() {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(const FluentApp(home: PosScreen()));
-    await t.runAsync(() => Future.delayed(const Duration(milliseconds: 200)));
+    await t.runAsync(() => Future.delayed(const Duration(milliseconds: 300)));
     await settle(t);
   }
 
@@ -41,15 +54,19 @@ void main() {
 
   Finder searchBox() => find.byType(TextBox).first;
 
-  testWidgets('shows products, scanning a barcode adds it to the cart', (t) async {
+  Future<void> enter(WidgetTester t, String text) async {
+    await t.enterText(searchBox(), text);
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await settle(t);
+  }
+
+  testWidgets('shows products and the open shift; scanning adds to the cart', (t) async {
     await pumpPos(t);
     expect(find.text('Brake pad front'), findsOneWidget);
     expect(find.text('Engine oil 1L'), findsOneWidget);
+    expect(find.textContaining('Shift open'), findsOneWidget);
 
-    await t.enterText(searchBox(), 'BC-BP-01');
-    await t.testTextInput.receiveAction(TextInputAction.done);
-    await settle(t);
-
+    await enter(t, 'BC-BP-01');
     expect(find.text('1 item'), findsOneWidget);
     expect(find.text('×1'), findsOneWidget);
     await unmount(t);
@@ -60,7 +77,6 @@ void main() {
     await t.enterText(searchBox(), 'oil');
     await t.pump();
     expect(find.text('Brake pad front'), findsNothing);
-
     await t.testTextInput.receiveAction(TextInputAction.done);
     await settle(t);
     expect(find.text('1 item'), findsOneWidget);
@@ -71,7 +87,26 @@ void main() {
     await unmount(t);
   });
 
-  testWidgets('Pay opens the payment dialog; cash amount enables Complete sale', (t) async {
+  testWidgets('"3*" then a scan adds three; stock limit is enforced', (t) async {
+    await pumpPos(t);
+    await enter(t, '3*BC-BP-01');
+    expect(find.text('3 items'), findsOneWidget);
+    await enter(t, '3*BC-BP-01'); // would be 6 of 5 in stock
+    expect(find.text('3 items'), findsOneWidget);
+    await t.pump(const Duration(seconds: 15)); // let the stock warning time out
+    await unmount(t);
+  });
+
+  testWidgets('category tab narrows the products', (t) async {
+    await pumpPos(t);
+    await t.tap(find.widgetWithText(ToggleButton, 'Brakes'));
+    await settle(t);
+    expect(find.text('Brake pad front'), findsOneWidget);
+    expect(find.text('Engine oil 1L'), findsNothing);
+    await unmount(t);
+  });
+
+  testWidgets('Pay: cash shows change; split shows what is left to assign', (t) async {
     await pumpPos(t);
     await t.tap(find.text('Brake pad front'));
     await settle(t);
@@ -79,14 +114,13 @@ void main() {
     await settle(t);
     expect(find.text('Amount due'), findsOneWidget);
 
-    FilledButton complete() =>
-        t.widget<FilledButton>(find.ancestor(of: find.text('Complete sale'), matching: find.byType(FilledButton)));
-    expect(complete().onPressed, isNull, reason: 'no cash entered yet');
-
     await t.tap(find.text('₱500'));
     await settle(t);
-    expect(complete().onPressed, isNotNull);
     expect(find.text('₱250.00'), findsWidgets); // change for ₱500 on a ₱250 sale
+
+    await t.tap(find.widgetWithText(ToggleButton, 'Split'));
+    await settle(t);
+    expect(find.text('Remaining ₱250.00'), findsOneWidget);
 
     await t.tap(find.text('Back'));
     await settle(t);

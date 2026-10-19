@@ -747,7 +747,11 @@ Future<int?> showProductDialog(
 }) async {
   final p = existing;
   final generated = p == null ? (barcode ?? await db.nextBarcode()) : null;
+  final categories = await db.watchCategories().first;
   final c = {
+    'category': TextEditingController(
+      text: categories.where((x) => x.id == p?.categoryId).firstOrNull?.name,
+    ),
     'name': TextEditingController(text: p?.name),
     'sku': TextEditingController(text: p?.sku),
     'barcode': TextEditingController(text: p?.barcode ?? generated),
@@ -802,6 +806,11 @@ Future<int?> showProductDialog(
             reorderLevel: Value(int.tryParse(c['reorder']!.text) ?? 5),
             location: Value(opt('location')),
             imagePath: Value(image),
+            categoryId: Value(
+              opt('category') == null
+                  ? null
+                  : await db.ensureCategory(opt('category')!),
+            ),
           );
           try {
             int id;
@@ -903,6 +912,13 @@ Future<int?> showProductDialog(
                     field('unit', 'Unit', hint: 'pc, set, L', width: 132),
                     field('reorder', 'Reorder at', width: 132),
                     field('location', 'Location', hint: 'Shelf / bin'),
+                    field(
+                      'category',
+                      'Category',
+                      hint: categories.isEmpty
+                          ? 'e.g. Oil, Brakes, Tires'
+                          : categories.take(3).map((x) => x.name).join(', '),
+                    ),
                     if (p == null) field('opening', 'Opening stock'),
                   ],
                 ),

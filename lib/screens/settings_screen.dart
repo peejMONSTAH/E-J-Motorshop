@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:drift/drift.dart' show Value;
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
+import 'package:printing/printing.dart';
 
 import '../data/database.dart';
 import '../main.dart';
@@ -57,6 +59,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   children: [
                     _displayCard(),
                     const SizedBox(height: 16),
+                    const _PosSettingsCard(),
+                    const SizedBox(height: 16),
                     _shopCard(),
                   ],
                 ),
@@ -73,6 +77,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
           ),
+          const SizedBox(height: 16),
+          const _AuditCard(),
         ],
       ),
     );
@@ -400,4 +406,232 @@ Future<void> _userDialog(BuildContext context, {User? existing}) async {
       ),
     ),
   );
+}
+
+/// Receipt printer, auto-print and the cashier discount limit.
+class _PosSettingsCard extends StatefulWidget {
+  const _PosSettingsCard();
+
+  @override
+  State<_PosSettingsCard> createState() => _PosSettingsCardState();
+}
+
+class _PosSettingsCardState extends State<_PosSettingsCard> {
+  late final _limit = TextEditingController(
+    text: Session.maxCashierDiscountPct.toStringAsFixed(0),
+  );
+  late Future<List<Printer>> _printers = Printing.listPrinters();
+
+  Future<void> _save(Map<String, String> v) async {
+    await db.saveSettings(v);
+    await Session.reload();
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Point of Sale',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          ),
+          const Text(
+            'Receipt printing and what cashiers may do without an admin.',
+            style: TextStyle(color: kMuted, fontSize: 12),
+          ),
+          const SizedBox(height: 12),
+          FutureBuilder<List<Printer>>(
+            future: _printers,
+            builder: (_, snap) {
+              final printers = snap.data ?? const <Printer>[];
+              final current = Session.receiptPrinter;
+              final names = {
+                for (final p in printers) p.name,
+                if (current.isNotEmpty) current,
+              };
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: InfoLabel(
+                      label: 'Receipt printer',
+                      child: ComboBox<String>(
+                        value: current,
+                        isExpanded: true,
+                        items: [
+                          const ComboBoxItem(
+                            value: '',
+                            child: Text('Ask every time (print dialog)'),
+                          ),
+                          for (final n in names)
+                            ComboBoxItem(
+                              value: n,
+                              child: Text(n, overflow: TextOverflow.ellipsis),
+                            ),
+                        ],
+                        onChanged: (v) => _save({'receiptPrinter': v ?? ''}),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: 'Refresh printer list',
+                    child: IconButton(
+                      icon: const Icon(FluentIcons.sync, size: 14),
+                      onPressed: () =>
+                          setState(() => _printers = Printing.listPrinters()),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 12),
+          ToggleSwitch(
+            checked: Session.autoPrintReceipt,
+            content: const Text(
+              'Print the receipt automatically after each sale',
+            ),
+            onChanged: Session.receiptPrinter.isEmpty
+                ? null
+                : (v) => _save({'autoPrintReceipt': '$v'}),
+          ),
+          if (Session.receiptPrinter.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                'Choose a receipt printer first.',
+                style: TextStyle(fontSize: 12, color: kMuted),
+              ),
+            ),
+          const SizedBox(height: 12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              SizedBox(
+                width: 120,
+                child: InfoLabel(
+                  label: 'Cashier discount limit (%)',
+                  child: TextBox(
+                    controller: _limit,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Button(
+                child: const Text('Save'),
+                onPressed: () async {
+                  await _save({
+                    'maxCashierDiscountPct':
+                        '${double.tryParse(_limit.text) ?? 10}',
+                  });
+                  if (context.mounted) showToast(context, 'Saved');
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Cashiers need an admin PIN for voids, refunds, cash out, lowering a price, '
+            'or any discount above this limit.',
+            style: TextStyle(fontSize: 12, color: kMuted),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Who did what: voids, refunds, approvals, shift opening/closing.
+class _AuditCard extends StatelessWidget {
+  const _AuditCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final fmt = DateFormat('MMM d, h:mm a');
+    return Panel(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
+            child: Text(
+              'Activity log',
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: Text(
+              'Voids, refunds, discounts, approvals, cash in/out and shifts. Latest first.',
+              style: TextStyle(color: kMuted, fontSize: 12),
+            ),
+          ),
+          const Divider(),
+          SizedBox(
+            height: 320,
+            child: StreamBuilder<List<AuditLog>>(
+              stream: db.watchAudit(),
+              builder: (_, snap) {
+                final rows = snap.data ?? const <AuditLog>[];
+                if (rows.isEmpty) {
+                  return const Center(
+                    child: Text(
+                      'Nothing yet.',
+                      style: TextStyle(color: kMuted),
+                    ),
+                  );
+                }
+                return ListView.builder(
+                  itemCount: rows.length,
+                  itemBuilder: (_, i) {
+                    final a = rows[i];
+                    return Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
+                      ),
+                      decoration: const BoxDecoration(
+                        border: Border(bottom: BorderSide(color: kBorder)),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: 130,
+                            child: Text(
+                              fmt.format(a.at),
+                              style: const TextStyle(color: kMuted),
+                            ),
+                          ),
+                          SizedBox(width: 110, child: Text(a.byUser ?? '—')),
+                          SizedBox(
+                            width: 150,
+                            child: Text(
+                              a.action,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Expanded(child: Text(a.details ?? '')),
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

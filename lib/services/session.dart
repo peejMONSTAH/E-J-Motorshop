@@ -19,6 +19,14 @@ class Session {
   static double get vatRate => double.tryParse(_s('vatRate', '0')) ?? 0;
   static int get invoiceTermsDays => int.tryParse(_s('termsDays', '30')) ?? 30;
 
+  /// Windows printer name for receipts; empty = always show the print dialog.
+  static String get receiptPrinter => _s('receiptPrinter', '');
+  static bool get autoPrintReceipt => _s('autoPrintReceipt', 'false') == 'true';
+
+  /// Discounts above this % of the sale need an admin's PIN when a cashier is signed in.
+  static double get maxCashierDiscountPct =>
+      double.tryParse(_s('maxCashierDiscountPct', '10')) ?? 10;
+
   static String _s(String k, String fallback) {
     final v = settings[k]?.trim();
     return v == null || v.isEmpty ? fallback : v;
