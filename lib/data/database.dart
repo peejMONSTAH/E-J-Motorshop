@@ -242,21 +242,43 @@ class Settings extends Table {
   Set<Column> get primaryKey => {key};
 }
 
+enum PriceTier { selling, retail }
+
+extension ProductPricing on Product {
+  double get retailPrice => money(costPrice * 1.30);
+  double priceFor(PriceTier tier) =>
+      tier == PriceTier.retail ? retailPrice : sellPrice;
+}
+
 class CartLine {
-  CartLine(this.product, this.qty, {double? unitPrice, this.lineDiscount = 0})
-    : unitPrice = unitPrice ?? product.sellPrice;
+  CartLine(
+    this.product,
+    this.qty, {
+    double? unitPrice,
+    this.priceTier = PriceTier.selling,
+    this.lineDiscount = 0,
+  }) : unitPrice = unitPrice ?? product.priceFor(priceTier);
   Product product;
   int qty;
   double unitPrice;
+  PriceTier priceTier;
+  void selectPrice(PriceTier tier) {
+    priceTier = tier;
+    unitPrice = product.priceFor(tier);
+    lineDiscount = lineDiscount.clamp(0, gross).toDouble();
+  }
+
   double lineDiscount; // pesos off the whole line
   double get gross => unitPrice * qty;
   double get total => (gross - lineDiscount).clamp(0, double.infinity);
-  bool get priceChanged => (unitPrice - product.sellPrice).abs() > 0.004;
+  bool get priceChanged =>
+      (unitPrice - product.priceFor(priceTier)).abs() > 0.004;
 
   Map<String, dynamic> toJson() => {
     'productId': product.id,
     'qty': qty,
     'unitPrice': unitPrice,
+    'priceTier': priceTier.name,
     'lineDiscount': lineDiscount,
   };
 }
@@ -296,14 +318,23 @@ class ShiftSummary {
 /// Rounds to centavos so totals never show 0.30000000004.
 double money(double v) => (v * 100).roundToDouble() / 100;
 
+double combinedDiscountPct(List<CartLine> cart, double saleDiscount) {
+  final gross = money(cart.fold<double>(0, (s, l) => s + l.gross));
+  if (gross <= 0) return 0;
+  final net = money(cart.fold<double>(0, (s, l) => s + l.total));
+  return (gross - net + saleDiscount.clamp(0, net)) / gross * 100;
+}
+
 class DraftLine {
   DraftLine({
     this.product,
+    this.priceTier = PriceTier.selling,
     required this.description,
     required this.qty,
     required this.unitPrice,
   });
   Product? product;
+  PriceTier priceTier;
   String description;
   int qty;
   double unitPrice;
@@ -405,6 +436,35 @@ class AppDatabase extends _$AppDatabase {
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
+      // Enforce the fixed markup for every product write, including stock receipts.
+      await customStatement(
+        '''CREATE TRIGGER IF NOT EXISTS products_fixed_price_insert
+        AFTER INSERT ON products BEGIN
+          UPDATE products SET sell_price = ROUND(NEW.cost_price * 1.25, 2)
+          WHERE id = NEW.id;
+        END''',
+      );
+      await customStatement(
+        '''CREATE TRIGGER IF NOT EXISTS products_fixed_price_update
+        AFTER UPDATE OF cost_price, sell_price ON products
+        WHEN NEW.sell_price != ROUND(NEW.cost_price * 1.25, 2) BEGIN
+          UPDATE products SET sell_price = ROUND(NEW.cost_price * 1.25, 2)
+          WHERE id = NEW.id;
+        END''',
+      );
+      await customStatement(
+        'UPDATE products SET sell_price = ROUND(cost_price * 1.25, 2) '
+        'WHERE sell_price != ROUND(cost_price * 1.25, 2)',
+      );
+      // Recover older partially delivered orders that were incorrectly closed.
+      await customStatement('''UPDATE purchase_orders SET
+        status = CASE WHEN EXISTS (SELECT 1 FROM purchase_order_items i
+          WHERE i.po_id = purchase_orders.id AND i.received_qty > 0)
+          THEN 'partially_received' ELSE 'ordered' END,
+        received_at = NULL
+        WHERE status = 'received' AND EXISTS (
+          SELECT 1 FROM purchase_order_items i WHERE i.po_id = purchase_orders.id
+          AND i.received_qty < i.qty)''');
       final count = await users.count().getSingle();
       if (count == 0) {
         await into(users).insert(
@@ -547,13 +607,64 @@ class AppDatabase extends _$AppDatabase {
     int? customerId,
     String? cashier,
     int? shiftId,
+    double? maxDiscountPct,
+    bool discountApproved = false,
   }) {
     return transaction(() async {
       if (cart.isEmpty) throw StateError('The cart is empty.');
+      if (!discount.isFinite || discount < 0) {
+        throw StateError('Enter a valid discount.');
+      }
+      // A product may appear at both price tiers. Check its combined quantity.
+      final requested = <int, int>{};
+      for (final l in cart) {
+        if (l.qty <= 0 ||
+            !l.unitPrice.isFinite ||
+            l.unitPrice < 0 ||
+            !l.lineDiscount.isFinite ||
+            l.lineDiscount < 0 ||
+            l.lineDiscount > l.gross + 0.001) {
+          throw StateError(
+            'Invalid quantity, price or discount for ${l.product.name}.',
+          );
+        }
+        requested.update(l.product.id, (q) => q + l.qty, ifAbsent: () => l.qty);
+      }
+      final freshProducts = <int, Product>{};
+      for (final entry in requested.entries) {
+        final p = await (select(
+          products,
+        )..where((p) => p.id.equals(entry.key))).getSingle();
+        if (!p.active || p.quantity < entry.value) {
+          throw StateError('Only ${p.quantity} of ${p.name} left in stock.');
+        }
+        freshProducts[p.id] = p;
+      }
+      for (final l in cart) {
+        final p = freshProducts[l.product.id]!;
+        if ((l.unitPrice - p.priceFor(l.priceTier)).abs() > 0.004) {
+          throw StateError(
+            'The price of ${p.name} changed. Select its selling or retail price again.',
+          );
+        }
+      }
+      if (maxDiscountPct != null &&
+          !discountApproved &&
+          combinedDiscountPct(cart, discount) > maxDiscountPct + 0.001) {
+        throw StateError('The combined discount requires admin approval.');
+      }
       final subtotal = money(cart.fold<double>(0, (s, l) => s + l.total));
       final disc = money(discount.clamp(0, subtotal).toDouble());
       final total = money(subtotal - disc);
       final paid = money(payments.fold<double>(0, (s, p) => s + p.amount));
+      if (payments.any(
+        (p) =>
+            !p.amount.isFinite ||
+            p.amount < 0 ||
+            !['cash', 'gcash', 'card', 'account'].contains(p.method),
+      )) {
+        throw StateError('Invalid payment amount or method.');
+      }
       if ((paid - total).abs() > 0.009) {
         throw StateError(
           'Payments (${paid.toStringAsFixed(2)}) do not match the total (${total.toStringAsFixed(2)}).',
@@ -575,15 +686,7 @@ class AppDatabase extends _$AppDatabase {
       if (cashApplied > 0 && cashTendered + 0.009 < cashApplied) {
         throw StateError('Cash received is less than the cash amount due.');
       }
-      // Re-check stock inside the transaction so two counters can't oversell.
-      for (final l in cart) {
-        final p = await (select(
-          products,
-        )..where((x) => x.id.equals(l.product.id))).getSingle();
-        if (p.quantity < l.qty) {
-          throw StateError('Only ${p.quantity} of ${p.name} left in stock.');
-        }
-      }
+      if (shiftId != null) await _requireOpenShift(shiftId);
 
       final methods = payments.map((p) => p.method).toSet();
       final receiptNo = await _nextDailyNo(sales, sales.createdAt, '');
@@ -611,7 +714,7 @@ class AppDatabase extends _$AppDatabase {
             name: l.product.name,
             qty: l.qty,
             unitPrice: money(l.unitPrice),
-            unitCost: l.product.costPrice,
+            unitCost: freshProducts[l.product.id]!.costPrice,
             lineDiscount: Value(
               money(l.lineDiscount.clamp(0, l.gross).toDouble()),
             ),
@@ -660,7 +763,10 @@ class AppDatabase extends _$AppDatabase {
   }
 
   Future<List<SaleItem>> itemsOf(int saleId) =>
-      (select(saleItems)..where((i) => i.saleId.equals(saleId))).get();
+      (select(saleItems)
+            ..where((i) => i.saleId.equals(saleId))
+            ..orderBy([(i) => OrderingTerm(expression: i.id)]))
+          .get();
 
   Future<List<SalePayment>> paymentsOf(int saleId) =>
       (select(salePayments)..where((p) => p.saleId.equals(saleId))).get();
@@ -717,6 +823,41 @@ class AppDatabase extends _$AppDatabase {
     return i.qty == 0 ? 0 : lineNet / i.qty * orderFactor;
   }
 
+  /// Allocate centavos cumulatively, including across lines and partial returns.
+  static double refundAmount(
+    Sale sale,
+    List<SaleItem> items,
+    SaleItem item,
+    int qty,
+    double alreadyRefunded,
+  ) {
+    if (qty <= 0) return 0;
+    var before = 0.0;
+    for (final i in items.where((i) => i.id < item.id)) {
+      before += netUnit(sale, i) * i.qty;
+    }
+    final entitlement =
+        money(before + netUnit(sale, item) * item.qty) - money(before);
+    final cumulative = money(entitlement * (item.returnedQty + qty) / item.qty);
+    return money(
+      (cumulative - alreadyRefunded)
+          .clamp(0, (entitlement - alreadyRefunded).clamp(0, double.infinity))
+          .toDouble(),
+    );
+  }
+
+  Future<Map<int, double>> refundedByItem(int saleId) async {
+    final totals = <int, double>{};
+    for (final refund in await refundsOf(saleId)) {
+      for (final item in await refundItemsOf(refund.id)) {
+        totals[item.saleItemId] = money(
+          (totals[item.saleItemId] ?? 0) + item.amount,
+        );
+      }
+    }
+    return totals;
+  }
+
   /// Voids a whole sale: stock goes back, cash leaves the drawer, any account
   /// invoice is voided. Not allowed once part of the sale was refunded.
   Future<void> voidSale(
@@ -742,6 +883,16 @@ class AppDatabase extends _$AppDatabase {
             .where((p) => p.method == 'cash')
             .fold<double>(0, (s, p) => s + p.amount),
       );
+      final linkedInvoice = await invoiceOfSale(sale.id);
+      final originalPaid = (await paymentsOf(sale.id))
+          .where((p) => p.method != 'account')
+          .fold<double>(0, (s, p) => s + p.amount);
+      if (linkedInvoice != null &&
+          linkedInvoice.amountPaid > originalPaid + 0.005) {
+        throw StateError(
+          'This account sale has later invoice collections. Reverse those payments before voiding it.',
+        );
+      }
       if (cashPaid > 0 && shiftId == null) {
         throw StateError(
           'Open a shift first: the cash for this sale has to come out of the drawer.',
@@ -772,7 +923,7 @@ class AppDatabase extends _$AppDatabase {
           by,
         );
       }
-      final inv = await invoiceOfSale(sale.id);
+      final inv = linkedInvoice;
       if (inv != null) {
         await (update(invoices)..where((i) => i.id.equals(inv.id))).write(
           const InvoicesCompanion(status: Value('void')),
@@ -801,7 +952,10 @@ class AppDatabase extends _$AppDatabase {
         sales,
       )..where((s) => s.id.equals(sale.id))).getSingle();
       if (fresh.status == 'void') throw StateError('This sale is void.');
-      if (await invoiceOfSale(sale.id) != null) {
+      final linkedInvoice = await invoiceOfSale(sale.id);
+      if ((await paymentsOf(
+        sale.id,
+      )).any((p) => p.method == 'account' && p.amount > 0)) {
         throw StateError(
           'This sale was charged to an account. Adjust or void its invoice in Invoices instead.',
         );
@@ -811,7 +965,15 @@ class AppDatabase extends _$AppDatabase {
           'Open a shift first: the cash refund comes out of the drawer.',
         );
       }
-      final items = {for (final i in await itemsOf(sale.id)) i.id: i};
+      if (!['cash', 'gcash', 'card'].contains(method)) {
+        throw StateError('Choose a valid refund method.');
+      }
+      final allItems = await itemsOf(sale.id);
+      final items = {for (final i in allItems) i.id: i};
+      final refunded = await refundedByItem(sale.id);
+      var balance = money(
+        fresh.total - refunded.values.fold<double>(0, (a, b) => a + b),
+      );
       var total = 0.0;
       final lines = <(SaleItem, int, double)>[];
       for (final e in qtyBySaleItem.entries) {
@@ -823,7 +985,14 @@ class AppDatabase extends _$AppDatabase {
             'Only ${i.qty - i.returnedQty} of ${i.name} can still be returned.',
           );
         }
-        final amount = money(netUnit(fresh, i) * e.value);
+        final amount = refundAmount(
+          fresh,
+          allItems,
+          i,
+          e.value,
+          refunded[i.id] ?? 0,
+        ).clamp(0, balance.clamp(0, double.infinity)).toDouble();
+        balance = money(balance - amount);
         total += amount;
         lines.add((i, e.value, amount));
       }
@@ -866,6 +1035,51 @@ class AppDatabase extends _$AppDatabase {
       if (method == 'cash') {
         await _cash(shiftId!, 'refund', -total, 'Refund $no', by);
       }
+      if (linkedInvoice != null) {
+        final remaining = await itemsOf(sale.id);
+        final subtotal = money(
+          remaining.fold<double>(
+            0,
+            (s, i) => s + i.unitPrice * (i.qty - i.returnedQty),
+          ),
+        );
+        final net = money(balance);
+        await (delete(
+          invoiceItems,
+        )..where((i) => i.invoiceId.equals(linkedInvoice.id))).go();
+        for (final i in remaining.where((i) => i.qty > i.returnedQty)) {
+          await into(invoiceItems).insert(
+            InvoiceItemsCompanion.insert(
+              invoiceId: linkedInvoice.id,
+              productId: Value(i.productId),
+              description: i.name,
+              qty: i.qty - i.returnedQty,
+              unitPrice: i.unitPrice,
+              unitCost: Value(i.unitCost),
+            ),
+          );
+        }
+        await (update(
+          invoices,
+        )..where((i) => i.id.equals(linkedInvoice.id))).write(
+          InvoicesCompanion(
+            subtotal: Value(subtotal),
+            discount: Value(money(subtotal - net)),
+            total: Value(net),
+            amountPaid: Value(net),
+            status: const Value('paid'),
+          ),
+        );
+        if (total > 0)
+          await into(invoicePayments).insert(
+            InvoicePaymentsCompanion.insert(
+              invoiceId: linkedInvoice.id,
+              amount: -total,
+              method: method,
+              reference: Value('Refund $no'),
+            ),
+          );
+      }
       await audit(
         by,
         'Refund',
@@ -889,13 +1103,31 @@ class AppDatabase extends _$AppDatabase {
     List<CartLine> cart, {
     String? cashier,
     String? customer,
+    double discount = 0,
   }) => into(heldSales).insert(
     HeldSalesCompanion.insert(
       label: label,
       data: jsonEncode({
         'customer': customer,
+        'discount': money(
+          discount
+              .clamp(0, cart.fold<double>(0, (s, l) => s + l.total))
+              .toDouble(),
+        ),
         'lines': [for (final l in cart) l.toJson()],
       }),
+      cashier: Value(cashier),
+    ),
+  );
+
+  Future<int> holdSaleRaw(
+    String label,
+    String data, {
+    String? cashier,
+  }) => into(heldSales).insert(
+    HeldSalesCompanion.insert(
+      label: label,
+      data: data,
       cashier: Value(cashier),
     ),
   );
@@ -918,6 +1150,18 @@ class AppDatabase extends _$AppDatabase {
             ..orderBy([(s) => OrderingTerm.desc(s.openedAt)])
             ..limit(1))
           .getSingleOrNull();
+
+  Future<Shift> _requireOpenShift(int? shiftId) async {
+    final shift = shiftId == null
+        ? await openShift()
+        : await (select(
+            shifts,
+          )..where((s) => s.id.equals(shiftId))).getSingleOrNull();
+    if (shift == null || shift.closedAt != null) {
+      throw StateError('Open a POS shift first to record this cash movement.');
+    }
+    return shift;
+  }
 
   Future<Shift> startShift(double openingCash, {String? by}) =>
       transaction(() async {
@@ -943,15 +1187,18 @@ class AppDatabase extends _$AppDatabase {
     double amount,
     String? note,
     String? by,
-  ) => into(cashMovements).insert(
-    CashMovementsCompanion.insert(
-      shiftId: shiftId,
-      type: type,
-      amount: money(amount),
-      note: Value(note),
-      byUser: Value(by),
-    ),
-  );
+  ) async {
+    await _requireOpenShift(shiftId);
+    await into(cashMovements).insert(
+      CashMovementsCompanion.insert(
+        shiftId: shiftId,
+        type: type,
+        amount: money(amount),
+        note: Value(note),
+        byUser: Value(by),
+      ),
+    );
+  }
 
   /// Cash put into (positive) or taken out of (negative) the drawer by hand.
   Future<void> cashInOut(
@@ -1155,10 +1402,64 @@ class AppDatabase extends _$AppDatabase {
     String paymentMethod = 'cash',
     int? fromSale,
     String? notes,
+    int? shiftId,
+    String? cashier,
+    double? maxDiscountPct,
+    bool discountApproved = false,
   }) {
     return transaction(() async {
-      final subtotal = lines.fold<double>(0, (s, l) => s + l.total);
-      final total = subtotal - discount;
+      if (lines.isEmpty ||
+          !discount.isFinite ||
+          discount < 0 ||
+          !amountPaid.isFinite ||
+          amountPaid < 0 ||
+          !vatRate.isFinite ||
+          vatRate < 0) {
+        throw StateError('Enter valid invoice items, amounts and discount.');
+      }
+      final requested = <int, int>{};
+      for (final l in lines) {
+        if (l.qty <= 0 || !l.unitPrice.isFinite || l.unitPrice < 0) {
+          throw StateError('Enter a valid invoice quantity and price.');
+        }
+        if (l.product != null) {
+          requested.update(
+            l.product!.id,
+            (q) => q + l.qty,
+            ifAbsent: () => l.qty,
+          );
+        }
+      }
+      if (fromSale == null) {
+        for (final entry in requested.entries) {
+          final p = await (select(
+            products,
+          )..where((p) => p.id.equals(entry.key))).getSingle();
+          if (!p.active || p.quantity < entry.value) {
+            throw StateError('Only ${p.quantity} of ${p.name} left in stock.');
+          }
+          for (final l in lines.where((l) => l.product?.id == p.id)) {
+            if ((l.unitPrice - p.priceFor(l.priceTier)).abs() > 0.004) {
+              throw StateError(
+                'Select the current selling or retail price for ${p.name}.',
+              );
+            }
+            l.product = p;
+          }
+        }
+      }
+      final subtotal = money(lines.fold<double>(0, (s, l) => s + l.total));
+      if (discount > subtotal + 0.001)
+        throw StateError('Discount exceeds the invoice total.');
+      final total = money(subtotal - discount);
+      if (amountPaid > total + 0.001)
+        throw StateError('Payment exceeds the invoice balance.');
+      if (maxDiscountPct != null &&
+          !discountApproved &&
+          subtotal > 0 &&
+          discount / subtotal * 100 > maxDiscountPct + 0.001) {
+        throw StateError('The invoice discount requires admin approval.');
+      }
       final no = await _nextDailyNo(invoices, invoices.createdAt, 'INV-');
       final id = await into(invoices).insert(
         InvoicesCompanion.insert(
@@ -1196,8 +1497,16 @@ class AppDatabase extends _$AppDatabase {
           );
         }
       }
-      if (amountPaid > 0)
-        await addInvoicePayment(id, amountPaid, paymentMethod);
+      if (amountPaid > 0) {
+        await _recordInvoicePayment(
+          id,
+          amountPaid,
+          paymentMethod,
+          shiftId: shiftId,
+          cashier: cashier,
+          recordCash: fromSale == null,
+        );
+      }
       return (select(invoices)..where((i) => i.id.equals(id))).getSingle();
     });
   }
@@ -1205,6 +1514,11 @@ class AppDatabase extends _$AppDatabase {
   /// A paid invoice for a finished POS sale (the "Make invoice" button).
   /// Returns the existing one if this sale already has an invoice.
   Future<Invoice> invoiceFromSale(Sale sale) async {
+    sale = await (select(
+      sales,
+    )..where((s) => s.id.equals(sale.id))).getSingle();
+    if (sale.status == 'void')
+      throw StateError('Cannot invoice a voided sale.');
     final existing = await invoiceOfSale(sale.id);
     if (existing != null) return existing;
     final customerId = await findOrCreateCustomer(
@@ -1227,21 +1541,30 @@ class AppDatabase extends _$AppDatabase {
     final items = await itemsOf(sale.id);
     final vat = double.tryParse((await allSettings())['vatRate'] ?? '') ?? 0;
     final productsById = {for (final p in await allProducts()) p.id: p};
-    final lineDiscounts = items.fold<double>(0, (s, i) => s + i.lineDiscount);
+    final refundTotal = (await refundsOf(
+      sale.id,
+    )).fold<double>(0, (s, r) => s + r.amount);
+    final netTotal = money(sale.total - refundTotal);
+    final subtotal = money(
+      items.fold<double>(
+        0,
+        (s, i) => s + i.unitPrice * (i.qty - i.returnedQty),
+      ),
+    );
     final pays = await paymentsOf(sale.id);
     final nonAccount = pays.where((p) => p.method != 'account');
     return createInvoice(
       customerId: customerId,
       lines: [
-        for (final i in items)
+        for (final i in items.where((i) => i.qty > i.returnedQty))
           DraftLine(
             product: productsById[i.productId],
             description: i.name,
-            qty: i.qty,
+            qty: i.qty - i.returnedQty,
             unitPrice: i.unitPrice,
           ),
       ],
-      discount: money(sale.discount + lineDiscounts),
+      discount: money(subtotal - netTotal),
       vatRate: vat,
       dueDate: amountPaid + 0.005 >= sale.total
           ? sale.createdAt
@@ -1252,7 +1575,7 @@ class AppDatabase extends _$AppDatabase {
                     30,
               ),
             ),
-      amountPaid: amountPaid,
+      amountPaid: amountPaid.clamp(0, netTotal).toDouble(),
       paymentMethod: nonAccount.isEmpty
           ? 'cash'
           : (nonAccount.map((p) => p.method).toSet().length == 1
@@ -1268,8 +1591,49 @@ class AppDatabase extends _$AppDatabase {
     double amount,
     String method, {
     String? reference,
+    int? shiftId,
+    String? cashier,
+  }) => _recordInvoicePayment(
+    invoiceId,
+    amount,
+    method,
+    reference: reference,
+    shiftId: shiftId,
+    cashier: cashier,
+  );
+
+  Future<void> _recordInvoicePayment(
+    int invoiceId,
+    double amount,
+    String method, {
+    String? reference,
+    int? shiftId,
+    String? cashier,
+    bool recordCash = true,
   }) {
     return transaction(() async {
+      final inv = await (select(
+        invoices,
+      )..where((i) => i.id.equals(invoiceId))).getSingle();
+      if (inv.status == 'void' ||
+          !amount.isFinite ||
+          amount <= 0 ||
+          amount > money(inv.total - inv.amountPaid) + 0.001 ||
+          ![
+            'cash',
+            'gcash',
+            'card',
+            'bank',
+            'check',
+            if (!recordCash) 'split',
+          ].contains(method)) {
+        throw StateError(
+          'Enter a valid payment within the outstanding invoice balance.',
+        );
+      }
+      final shift = method == 'cash' && recordCash
+          ? await _requireOpenShift(shiftId)
+          : null;
       await into(invoicePayments).insert(
         InvoicePaymentsCompanion.insert(
           invoiceId: invoiceId,
@@ -1278,23 +1642,49 @@ class AppDatabase extends _$AppDatabase {
           reference: Value(reference),
         ),
       );
-      final inv = await (select(
-        invoices,
-      )..where((i) => i.id.equals(invoiceId))).getSingle();
-      final paid = inv.amountPaid + amount;
+      final paid = money(inv.amountPaid + amount);
       await (update(invoices)..where((i) => i.id.equals(invoiceId))).write(
         InvoicesCompanion(
           amountPaid: Value(paid),
           status: Value(paid + 0.005 >= inv.total ? 'paid' : 'partial'),
         ),
       );
+      if (shift != null) {
+        await _cash(
+          shift.id,
+          'invoice_payment',
+          amount,
+          'Invoice ${inv.invoiceNo}',
+          cashier,
+        );
+      }
+      if (recordCash)
+        await audit(
+          cashier,
+          'Invoice payment',
+          '${inv.invoiceNo} · ${money(amount)} by $method',
+        );
     });
   }
 
   /// Voids an invoice and puts its stock back (unless it came from a POS sale).
   Future<void> voidInvoice(Invoice inv) {
     return transaction(() async {
-      if (inv.saleId == null) {
+      final fresh = await (select(
+        invoices,
+      )..where((i) => i.id.equals(inv.id))).getSingle();
+      if (fresh.status == 'void') return;
+      if (fresh.saleId != null) {
+        throw StateError(
+          'Void the receipt in POS to reverse stock and payments.',
+        );
+      }
+      if (fresh.amountPaid > 0.005) {
+        throw StateError(
+          'Refund recorded payments before voiding this invoice.',
+        );
+      }
+      if (fresh.saleId == null) {
         for (final i in await invoiceItemsOf(inv.id)) {
           if (i.productId != null) {
             await moveStock(
@@ -1400,7 +1790,25 @@ class AppDatabase extends _$AppDatabase {
     Map<int, int> receivedByItemId,
   ) {
     return transaction(() async {
-      for (final (item, _) in await poItemsOf(po.id)) {
+      final fresh = await (select(
+        purchaseOrders,
+      )..where((p) => p.id.equals(po.id))).getSingle();
+      if (!['draft', 'ordered', 'partially_received'].contains(fresh.status)) {
+        throw StateError('This purchase order is not open for receiving.');
+      }
+      final items = await poItemsOf(po.id);
+      if (receivedByItemId.entries.any(
+            (e) => e.value < 0 || !items.any((i) => i.$1.id == e.key),
+          ) ||
+          !receivedByItemId.values.any((q) => q > 0)) {
+        throw StateError('Enter at least one valid received quantity.');
+      }
+      for (final (item, _) in items) {
+        if ((receivedByItemId[item.id] ?? 0) > item.qty - item.receivedQty) {
+          throw StateError('Received quantity exceeds the outstanding order.');
+        }
+      }
+      for (final (item, _) in items) {
         final got = receivedByItemId[item.id] ?? 0;
         if (got <= 0) continue;
         await moveStock(
@@ -1418,10 +1826,13 @@ class AppDatabase extends _$AppDatabase {
           ),
         );
       }
+      final complete = items.every(
+        (i) => i.$1.receivedQty + (receivedByItemId[i.$1.id] ?? 0) == i.$1.qty,
+      );
       await (update(purchaseOrders)..where((p) => p.id.equals(po.id))).write(
         PurchaseOrdersCompanion(
-          status: const Value('received'),
-          receivedAt: Value(DateTime.now()),
+          status: Value(complete ? 'received' : 'partially_received'),
+          receivedAt: Value(complete ? DateTime.now() : null),
         ),
       );
     });
@@ -1429,15 +1840,18 @@ class AppDatabase extends _$AppDatabase {
 
   // ---------- reports ----------
 
-  /// Everything sold in [from, to): POS sales (not voided, minus returned
-  /// units) and invoices not created from a POS sale. [SoldLine.net] already
-  /// has line and whole-sale discounts taken off.
+  /// Sales and refund activity in [from, to). Refunds are negative lines on
+  /// their refund date so later returns never rewrite a prior sales period.
   Future<List<SoldLine>> soldLines(DateTime from, DateTime to) async {
     final out = <SoldLine>[];
     for (final s in await salesBetween(from, to)) {
+      var cumulative = 0.0;
+      var allocated = 0.0;
       for (final i in await itemsOf(s.id)) {
-        final q = i.qty - i.returnedQty;
-        if (q <= 0) continue;
+        final q = i.qty;
+        cumulative += netUnit(s, i) * q;
+        final net = money(cumulative) - allocated;
+        allocated = money(cumulative);
         out.add(
           SoldLine(
             productId: i.productId,
@@ -1445,8 +1859,26 @@ class AppDatabase extends _$AppDatabase {
             qty: q,
             price: i.unitPrice,
             cost: i.unitCost,
-            net: money(netUnit(s, i) * q),
+            net: money(net),
             at: s.createdAt,
+          ),
+        );
+      }
+    }
+    for (final refund in await refundsBetween(from, to)) {
+      for (final returned in await refundItemsOf(refund.id)) {
+        final item = await (select(
+          saleItems,
+        )..where((i) => i.id.equals(returned.saleItemId))).getSingle();
+        out.add(
+          SoldLine(
+            productId: item.productId,
+            name: item.name,
+            qty: -returned.qty,
+            price: item.unitPrice,
+            cost: item.unitCost,
+            net: -returned.amount,
+            at: refund.createdAt,
           ),
         );
       }
@@ -1462,7 +1894,12 @@ class AppDatabase extends _$AppDatabase {
             .get();
     for (final inv in invs) {
       final factor = inv.subtotal > 0 ? 1 - inv.discount / inv.subtotal : 1.0;
+      var cumulative = 0.0;
+      var allocated = 0.0;
       for (final i in await invoiceItemsOf(inv.id)) {
+        cumulative += i.qty * i.unitPrice * factor;
+        final net = money(cumulative) - allocated;
+        allocated = money(cumulative);
         out.add(
           SoldLine(
             productId: i.productId,
@@ -1470,7 +1907,7 @@ class AppDatabase extends _$AppDatabase {
             qty: i.qty,
             price: i.unitPrice,
             cost: i.unitCost,
-            net: money(i.qty * i.unitPrice * factor),
+            net: money(net),
             at: inv.issueDate,
           ),
         );

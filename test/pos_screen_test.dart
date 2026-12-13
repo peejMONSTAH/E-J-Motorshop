@@ -21,6 +21,7 @@ void main() {
               sku: sku,
               barcode: 'BC-$sku',
               name: name,
+              costPrice: const Value(200),
               sellPrice: const Value(250),
               categoryId: Value(cat),
             ),
@@ -30,7 +31,6 @@ void main() {
     await db.startShift(1000, by: 'Admin');
   });
 
-  // pumpAndSettle never finishes here (the text cursor keeps blinking), so pump a fixed second.
   Future<void> settle(WidgetTester t) async {
     for (var i = 0; i < 10; i++) {
       await t.pump(const Duration(milliseconds: 100));
@@ -46,82 +46,97 @@ void main() {
     await settle(t);
   }
 
-  // Drift closes its stream queries on a short timer; let it fire before the test ends.
   Future<void> unmount(WidgetTester t) async {
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 1));
   }
 
   Finder searchBox() => find.byType(TextBox).first;
-
   Future<void> enter(WidgetTester t, String text) async {
     await t.enterText(searchBox(), text);
     await t.testTextInput.receiveAction(TextInputAction.done);
     await settle(t);
   }
 
-  testWidgets('shows products and the open shift; scanning adds to the cart', (t) async {
+  testWidgets('shows retail first; scanning adds a retail cart line', (
+    t,
+  ) async {
     await pumpPos(t);
     expect(find.text('Brake pad front'), findsOneWidget);
     expect(find.text('Engine oil 1L'), findsOneWidget);
+    expect(find.text('₱260.00'), findsWidgets);
     expect(find.textContaining('Shift open'), findsOneWidget);
-
     await enter(t, 'BC-BP-01');
     expect(find.text('1 item'), findsOneWidget);
+    expect(find.text('Retail ₱260.00 each'), findsOneWidget);
     expect(find.text('×1'), findsOneWidget);
-    await unmount(t);
-  });
-
-  testWidgets('typing filters, Enter adds the single match, clicking a tile adds too', (t) async {
-    await pumpPos(t);
-    await t.enterText(searchBox(), 'oil');
-    await t.pump();
-    expect(find.text('Brake pad front'), findsNothing);
-    await t.testTextInput.receiveAction(TextInputAction.done);
-    await settle(t);
-    expect(find.text('1 item'), findsOneWidget);
-
-    await t.tap(find.text('Brake pad front'));
-    await settle(t);
+    await enter(t, 'BC-BP-01');
     expect(find.text('2 items'), findsOneWidget);
+    expect(find.text('Retail ₱260.00 each'), findsOneWidget);
     await unmount(t);
   });
 
-  testWidgets('"3*" then a scan adds three; stock limit is enforced', (t) async {
+  testWidgets(
+    'typing filters, Enter adds the single match, clicking a tile adds too',
+    (t) async {
+      await pumpPos(t);
+      await t.enterText(searchBox(), 'oil');
+      await t.pump();
+      expect(find.text('Brake pad front'), findsNothing);
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await settle(t);
+      expect(find.text('1 item'), findsOneWidget);
+      await t.tap(find.text('Brake pad front'));
+      await settle(t);
+      expect(find.text('2 items'), findsOneWidget);
+      await unmount(t);
+    },
+  );
+
+  testWidgets('"3*" then a scan adds three; stock limit is enforced', (
+    t,
+  ) async {
     await pumpPos(t);
     await enter(t, '3*BC-BP-01');
     expect(find.text('3 items'), findsOneWidget);
-    await enter(t, '3*BC-BP-01'); // would be 6 of 5 in stock
+    await enter(t, '3*BC-BP-01');
     expect(find.text('3 items'), findsOneWidget);
-    await t.pump(const Duration(seconds: 15)); // let the stock warning time out
+    await t.pump(const Duration(seconds: 15));
     await unmount(t);
   });
 
   testWidgets('category tab narrows the products', (t) async {
     await pumpPos(t);
-    await t.tap(find.widgetWithText(ToggleButton, 'Brakes'));
+    await t.tap(find.text('Brakes'));
     await settle(t);
     expect(find.text('Brake pad front'), findsOneWidget);
     expect(find.text('Engine oil 1L'), findsNothing);
     await unmount(t);
   });
 
-  testWidgets('Pay: cash shows change; split shows what is left to assign', (t) async {
+  testWidgets('Pay defaults to retail; selling is still available', (t) async {
     await pumpPos(t);
     await t.tap(find.text('Brake pad front'));
     await settle(t);
     await t.tap(find.text('Pay  (F9)'));
     await settle(t);
+    expect(find.text('Choose selling or retail'), findsOneWidget);
+    expect(find.text('Amount due ₱260.00'), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('checkout-price-0')));
+    await settle(t);
+    expect(find.text('Selling (+25%) ₱250.00'), findsWidgets);
+    await t.tap(find.text('Selling (+25%) ₱250.00').last);
+    await settle(t);
+    expect(find.text('Amount due ₱250.00'), findsOneWidget);
+    await t.tap(find.text('Continue to payment'));
+    await settle(t);
     expect(find.text('Amount due'), findsOneWidget);
-
     await t.tap(find.text('₱500'));
     await settle(t);
-    expect(find.text('₱250.00'), findsWidgets); // change for ₱500 on a ₱250 sale
-
+    expect(find.text('₱250.00'), findsWidgets);
     await t.tap(find.widgetWithText(ToggleButton, 'Split'));
     await settle(t);
     expect(find.text('Remaining ₱250.00'), findsOneWidget);
-
     await t.tap(find.text('Back'));
     await settle(t);
     await unmount(t);

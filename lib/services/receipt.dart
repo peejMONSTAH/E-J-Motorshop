@@ -4,6 +4,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import '../data/database.dart';
+import 'esc_pos.dart';
 import 'session.dart';
 
 // The built-in PDF font has no peso sign, so printed documents use "PHP".
@@ -107,6 +108,25 @@ Future<void> printReceipt(
   final items = await db.itemsOf(sale.id);
   final pays = await db.paymentsOf(sale.id);
   final refunds = await db.refundsOf(sale.id);
+
+  if (Session.isEscPosPrinter && Session.printerIp.isNotEmpty) {
+    final raw = EscPosBuilder.buildReceipt(
+      sale: sale,
+      items: items,
+      payments: pays,
+      refunds: refunds,
+      columns: Session.printerColumns,
+      kickDrawer: Session.kickDrawerOnSale && !reprint,
+    );
+    final printed = await EscPosPrinter.printToNetwork(
+      host: Session.printerIp,
+      port: Session.printerPort,
+      bytes: raw,
+    );
+    if (printed) {
+      return;
+    }
+  }
   final (vatable, vat) = vatSplit(sale.total, Session.vatRate);
   final doc = pw.Document();
   doc.addPage(
@@ -270,6 +290,11 @@ Future<void> printZReport(ShiftSummary s) async {
         pw.Text('CASH DRAWER', style: bold),
         _line('Opening cash', _php(sh.openingCash), small),
         _line('Cash sales', _php(s.byType['sale'] ?? 0), small),
+        _line(
+          'Invoice collections',
+          _php(s.byType['invoice_payment'] ?? 0),
+          small,
+        ),
         _line('Cash refunds', _php(s.byType['refund'] ?? 0), small),
         _line('Voids', _php(s.byType['void'] ?? 0), small),
         _line('Cash in', _php(s.byType['in'] ?? 0), small),

@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import '../data/database.dart';
 import '../main.dart';
 import '../services/labels.dart';
+import '../services/approval.dart';
 import '../services/receipt.dart';
 import '../services/session.dart';
 import 'ui.dart';
@@ -363,7 +364,10 @@ class _InvoiceDetail extends StatelessWidget {
                   onPressed: () async =>
                       printInvoice(i, customer, await db.invoiceItemsOf(i.id)),
                 ),
-                if (i.status != 'void' && Session.isAdmin)
+                if (i.status != 'void' &&
+                    i.saleId == null &&
+                    i.amountPaid <= 0 &&
+                    Session.isAdmin)
                   Button(
                     child: const Text('Void'),
                     onPressed: () async {
@@ -375,7 +379,18 @@ class _InvoiceDetail extends StatelessWidget {
                             : 'This invoice came from a POS sale; stock is not changed.',
                         action: 'Void invoice',
                       );
-                      if (ok) await db.voidInvoice(i);
+                      if (ok) {
+                        try {
+                          await db.voidInvoice(i);
+                        } catch (e) {
+                          if (context.mounted)
+                            showToast(
+                              context,
+                              '$e',
+                              severity: InfoBarSeverity.error,
+                            );
+                        }
+                      }
                     },
                   ),
               ],
@@ -480,9 +495,11 @@ class _InvoiceDetail extends StatelessWidget {
 
 Future<void> _recordPayment(BuildContext context, Invoice inv) async {
   final balance = inv.total - inv.amountPaid;
+  if (inv.status == 'void' || balance <= 0) return;
   final amount = TextEditingController(text: balance.toStringAsFixed(2));
   final ref = TextEditingController();
   var method = 'cash';
+  String? error;
   await showDialog(
     context: context,
     builder: (ctx) => StatefulBuilder(
@@ -492,6 +509,8 @@ Future<void> _recordPayment(BuildContext context, Invoice inv) async {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (error != null)
+              InfoBar(title: Text(error!), severity: InfoBarSeverity.error),
             Text(
               'Balance ${peso.format(balance)}',
               style: const TextStyle(color: kMuted),
@@ -538,15 +557,33 @@ Future<void> _recordPayment(BuildContext context, Invoice inv) async {
           FilledButton(
             child: const Text('Save payment'),
             onPressed: () async {
-              final a = double.tryParse(amount.text) ?? 0;
-              if (a <= 0) return;
-              await db.addInvoicePayment(
-                inv.id,
-                a.clamp(0, balance).toDouble(),
-                method,
-                reference: ref.text.trim().isEmpty ? null : ref.text.trim(),
-              );
-              if (ctx.mounted) Navigator.pop(ctx);
+              final a = double.tryParse(amount.text);
+              if (a == null || !a.isFinite || a <= 0 || a > balance + 0.001) {
+                return setLocal(
+                  () => error =
+                      'Enter an amount greater than zero and no more than the balance.',
+                );
+              }
+              try {
+                final shift = method == 'cash' ? await db.openShift() : null;
+                if (method == 'cash' && shift == null) {
+                  return setLocal(
+                    () => error =
+                        'Open a cash shift in POS before collecting cash.',
+                  );
+                }
+                await db.addInvoicePayment(
+                  inv.id,
+                  a,
+                  method,
+                  reference: ref.text.trim().isEmpty ? null : ref.text.trim(),
+                  shiftId: shift?.id,
+                  cashier: Session.user?.name,
+                );
+                if (ctx.mounted) Navigator.pop(ctx);
+              } catch (e) {
+                if (ctx.mounted) setLocal(() => error = '$e');
+              }
             },
           ),
         ],
@@ -593,7 +630,8 @@ Future<int?> showInvoiceEditor(BuildContext context) async {
                 product: p,
                 description: p.name,
                 qty: 1,
-                unitPrice: p.sellPrice,
+                unitPrice: p.retailPrice,
+                priceTier: PriceTier.retail,
               ),
             );
           }
@@ -612,19 +650,64 @@ Future<int?> showInvoiceEditor(BuildContext context) async {
               );
             }
           }
-          final inv = await db.createInvoice(
-            customerId: customer!.id,
-            lines: lines,
-            discount: disc,
-            vatRate: Session.vatRate,
-            dueDate: due,
-            amountPaid: (double.tryParse(paidNow.text) ?? 0)
-                .clamp(0, total)
-                .toDouble(),
-            paymentMethod: method,
-            notes: notes.text.trim().isEmpty ? null : notes.text.trim(),
+          final paid = double.tryParse(
+            paidNow.text.trim().isEmpty ? '0' : paidNow.text,
           );
-          if (ctx.mounted) Navigator.pop(ctx, inv.id);
+          final requestedDiscount = double.tryParse(
+            discount.text.trim().isEmpty ? '0' : discount.text,
+          );
+          if (paid == null ||
+              !paid.isFinite ||
+              paid < 0 ||
+              paid > total + 0.001 ||
+              requestedDiscount == null ||
+              !requestedDiscount.isFinite ||
+              requestedDiscount < 0 ||
+              requestedDiscount > subtotal) {
+            return setLocal(
+              () => error =
+                  'Check payment and discount amounts. Payment must not exceed the total.',
+            );
+          }
+          var approved = Session.isAdmin;
+          if (!approved &&
+              subtotal > 0 &&
+              disc / subtotal * 100 > Session.maxCashierDiscountPct + 0.001) {
+            final by = await requireAdmin(
+              ctx,
+              'Invoice discount ${peso.format(disc)} on ${peso.format(subtotal)}',
+            );
+            if (by == null || !ctx.mounted) return;
+            approved = true;
+          }
+          try {
+            final shift = method == 'cash' && paid > 0
+                ? await db.openShift()
+                : null;
+            if (method == 'cash' && paid > 0 && shift == null) {
+              return setLocal(
+                () =>
+                    error = 'Open a cash shift in POS before collecting cash.',
+              );
+            }
+            final inv = await db.createInvoice(
+              customerId: customer!.id,
+              lines: lines,
+              discount: disc,
+              vatRate: Session.vatRate,
+              dueDate: due,
+              amountPaid: paid,
+              paymentMethod: method,
+              notes: notes.text.trim().isEmpty ? null : notes.text.trim(),
+              shiftId: shift?.id,
+              cashier: Session.user?.name,
+              maxDiscountPct: Session.maxCashierDiscountPct,
+              discountApproved: approved,
+            );
+            if (ctx.mounted) Navigator.pop(ctx, inv.id);
+          } catch (e) {
+            if (ctx.mounted) setLocal(() => error = '$e');
+          }
         }
 
         return ContentDialog(
@@ -712,7 +795,7 @@ Future<int?> showInvoiceEditor(BuildContext context) async {
                                     ),
                                   ),
                                   Text(
-                                    '${p.quantity} · ${peso.format(p.sellPrice)}',
+                                    '${p.quantity} · ${peso.format(p.retailPrice)}',
                                     style: const TextStyle(color: kMuted),
                                   ),
                                 ],
@@ -789,24 +872,55 @@ Future<int?> showInvoiceEditor(BuildContext context) async {
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              SizedBox(
-                                width: 110,
-                                child: TextBox(
-                                  controller: _ctrl(
-                                    l,
-                                    'p',
-                                    l.unitPrice.toStringAsFixed(2),
-                                  ),
-                                  prefix: const Text('  ₱'),
-                                  inputFormatters: [
-                                    FilteringTextInputFormatter.allow(
-                                      RegExp(r'[0-9.]'),
-                                    ),
-                                  ],
-                                  onChanged: (v) => setLocal(
-                                    () => l.unitPrice = double.tryParse(v) ?? 0,
+                              if (l.product != null)
+                                SizedBox(
+                                  width: 130,
+                                  child: ComboBox<PriceTier>(
+                                    value: l.priceTier,
+                                    isExpanded: true,
+                                    items: const [
+                                      ComboBoxItem(
+                                        value: PriceTier.retail,
+                                        child: Text('Retail'),
+                                      ),
+                                      ComboBoxItem(
+                                        value: PriceTier.selling,
+                                        child: Text('Selling'),
+                                      ),
+                                    ],
+                                    onChanged: (tier) {
+                                      if (tier == null) return;
+                                      setLocal(() {
+                                        l.priceTier = tier;
+                                        l.unitPrice = l.product!.priceFor(tier);
+                                      });
+                                    },
                                   ),
                                 ),
+                              SizedBox(
+                                width: 110,
+                                child: l.product != null
+                                    ? Text(
+                                        peso.format(l.unitPrice),
+                                        textAlign: TextAlign.right,
+                                      )
+                                    : TextBox(
+                                        controller: _ctrl(
+                                          l,
+                                          'p',
+                                          l.unitPrice.toStringAsFixed(2),
+                                        ),
+                                        prefix: const Text('  ₱'),
+                                        inputFormatters: [
+                                          FilteringTextInputFormatter.allow(
+                                            RegExp(r'[0-9.]'),
+                                          ),
+                                        ],
+                                        onChanged: (v) => setLocal(
+                                          () => l.unitPrice =
+                                              double.tryParse(v) ?? 0,
+                                        ),
+                                      ),
                               ),
                               SizedBox(
                                 width: 110,

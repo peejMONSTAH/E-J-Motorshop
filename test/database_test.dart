@@ -11,12 +11,7 @@ void main() {
   setUp(() => db = AppDatabase(NativeDatabase.memory()));
   tearDown(() => db.close());
 
-  Future<Product> product(
-    String sku, {
-    int qty = 10,
-    double cost = 100,
-    double price = 150,
-  }) async {
+  Future<Product> product(String sku, {int qty = 10, double cost = 100}) async {
     final id = await db
         .into(db.products)
         .insert(
@@ -25,7 +20,6 @@ void main() {
             barcode: 'BC-$sku',
             name: 'Part $sku',
             costPrice: Value(cost),
-            sellPrice: Value(price),
           ),
         );
     if (qty != 0) await db.moveStock(id, 'in', qty, unitCost: cost);
@@ -69,8 +63,8 @@ void main() {
     () async {
       final p = await product('A');
       final s1 = await sell([CartLine(p, 3)], discount: 50, tendered: 500);
-      expect(s1.total, 400);
-      expect(s1.changeGiven, 100);
+      expect(s1.total, 325);
+      expect(s1.changeGiven, 175);
       expect(await qtyOf(p.id), 7);
       final s2 = await sell([CartLine(p, 1)], method: 'gcash');
       expect(s1.receiptNo.endsWith('-0001'), isTrue);
@@ -107,23 +101,25 @@ void main() {
     },
   );
 
-  test('price override and line discount are what gets charged', () async {
-    final p = await product('PO', price: 150);
-    final line = CartLine(
-      p,
-      2,
-      unitPrice: 120,
-      lineDiscount: 40,
-    ); // 240 - 40 = 200
-    final s = await sell([line]);
-    expect(s.total, 200);
-    final item = (await db.itemsOf(s.id)).single;
-    expect(item.unitPrice, 120);
-    expect(item.lineDiscount, 40);
-  });
+  test(
+    'manual price overrides are rejected; fixed tier discounts are charged',
+    () async {
+      final p = await product('PO');
+      await expectLater(
+        sell([CartLine(p, 2, unitPrice: 120)]),
+        throwsStateError,
+      );
+      final line = CartLine(p, 2, lineDiscount: 40);
+      final sale = await sell([line]);
+      expect(sale.total, 210);
+      final item = (await db.itemsOf(sale.id)).single;
+      expect(item.unitPrice, 125);
+      expect(item.lineDiscount, 40);
+    },
+  );
 
   test('split payment records each method; cash goes to the drawer', () async {
-    final p = await product('SP', price: 1000);
+    final p = await product('SP', cost: 800);
     final shift = await db.startShift(500, by: 'Admin');
     final s = await db.checkout(
       cart: [CartLine(p, 1)],
@@ -150,7 +146,7 @@ void main() {
   test(
     'charge to account creates an unpaid invoice without lowering stock twice',
     () async {
-      final p = await product('AC', price: 500);
+      final p = await product('AC', cost: 400);
       final c = await db.findOrCreateCustomer('Kuya Ben Repair');
       final s = await db.checkout(
         cart: [CartLine(p, 2)],
@@ -182,7 +178,7 @@ void main() {
   test(
     'void puts stock back, takes cash out of the drawer and is excluded from reports',
     () async {
-      final p = await product('V', price: 300);
+      final p = await product('V', cost: 240);
       final shift = await db.startShift(1000);
       final s = await sell([CartLine(p, 2)], shiftId: shift.id);
       expect(await qtyOf(p.id), 8);
@@ -214,7 +210,7 @@ void main() {
   test(
     'partial return refunds the discounted amount and returns stock',
     () async {
-      final p = await product('R', price: 100, cost: 60);
+      final p = await product('R', cost: 80);
       final shift = await db.startShift(0);
       // 4 x 100 = 400, line discount 40 -> 360, whole-sale discount 36 -> 324 (81 per unit)
       final s = await sell(
@@ -255,9 +251,9 @@ void main() {
         day,
         DateTime.now().add(const Duration(days: 1)),
       );
-      expect(lines.single.qty, 3);
-      expect(lines.single.net, 243);
-      expect(lines.single.profit, 243 - 180);
+      expect(lines.fold<int>(0, (s, l) => s + l.qty), 3);
+      expect(lines.fold<double>(0, (s, l) => s + l.net), 243);
+      expect(lines.fold<double>(0, (s, l) => s + l.profit), 243 - 240);
     },
   );
 
@@ -272,7 +268,7 @@ void main() {
     await expectLater(db.voidSale(s, reason: 'x'), throwsStateError);
     // A GCash refund doesn't touch the drawer, so it's fine without a shift.
     final r = await db.returnItems(s, {item.id: 1}, method: 'gcash');
-    expect(r.amount, 150);
+    expect(r.amount, 125);
   });
 
   test(
@@ -280,7 +276,7 @@ void main() {
     () async {
       final shift = await db.startShift(1000, by: 'Ana');
       await expectLater(db.startShift(0), throwsStateError);
-      final p = await product('SH', price: 250);
+      final p = await product('SH', cost: 200);
       await sell([CartLine(p, 2)], shiftId: shift.id, tendered: 1000);
       await db.cashInOut(shift.id, -150, 'Merienda', by: 'Ana');
       await db.cashInOut(shift.id, 200, 'Change fund', by: 'Ana');
@@ -322,34 +318,58 @@ void main() {
   });
 
   test(
-    'invoice lowers stock, payments update status, void restores stock',
+    'invoice payments update status; unpaid void restores stock only once',
     () async {
       final p = await product('B');
       final c = await db.findOrCreateCustomer('ACME Riders');
       final inv = await db.createInvoice(
         customerId: c,
         lines: [
-          DraftLine(product: p, description: p.name, qty: 4, unitPrice: 150),
+          DraftLine(
+            product: p,
+            description: p.name,
+            qty: 4,
+            unitPrice: p.sellPrice,
+          ),
           DraftLine(description: 'Delivery', qty: 1, unitPrice: 100),
         ],
         discount: 0,
         vatRate: 12,
         dueDate: DateTime.now().add(const Duration(days: 30)),
       );
-      expect(inv.total, 700);
+      expect(inv.total, 600);
       expect(await qtyOf(p.id), 6);
+      await db.startShift(0);
       await db.addInvoicePayment(inv.id, 200, 'cash');
       var now = await (db.select(
         db.invoices,
       )..where((i) => i.id.equals(inv.id))).getSingle();
       expect(now.status, 'partial');
-      await db.addInvoicePayment(inv.id, 500, 'gcash');
+      await db.addInvoicePayment(inv.id, 400, 'gcash');
       now = await (db.select(
         db.invoices,
       )..where((i) => i.id.equals(inv.id))).getSingle();
       expect(now.status, 'paid');
-      await db.voidInvoice(now);
-      expect(await qtyOf(p.id), 10);
+      await expectLater(db.voidInvoice(now), throwsStateError);
+      expect(await qtyOf(p.id), 6);
+      final unpaid = await db.createInvoice(
+        customerId: c,
+        lines: [
+          DraftLine(
+            product: p,
+            description: p.name,
+            qty: 1,
+            unitPrice: p.sellPrice,
+          ),
+        ],
+        discount: 0,
+        vatRate: 0,
+        dueDate: DateTime.now(),
+      );
+      expect(await qtyOf(p.id), 5);
+      await db.voidInvoice(unpaid);
+      await db.voidInvoice(unpaid); // stale UI must never put stock back twice.
+      expect(await qtyOf(p.id), 6);
     },
   );
 
@@ -359,7 +379,7 @@ void main() {
     expect(await qtyOf(p.id), 8);
     final inv = await db.invoiceFromSale(sale);
     expect(inv.status, 'paid');
-    expect(inv.total, 280);
+    expect(inv.total, 230);
     expect(await qtyOf(p.id), 8);
     expect((await db.invoiceFromSale(sale)).id, inv.id);
   });
@@ -389,14 +409,19 @@ void main() {
   test(
     'report lines include POS sales and invoices, not invoices from sales',
     () async {
-      final p = await product('E', cost: 100, price: 150);
+      final p = await product('E', cost: 100);
       final sale = await sell([CartLine(p, 2)]);
       await db.invoiceFromSale(sale);
       final c = await db.findOrCreateCustomer('Shop B');
       await db.createInvoice(
         customerId: c,
         lines: [
-          DraftLine(product: p, description: p.name, qty: 1, unitPrice: 150),
+          DraftLine(
+            product: p,
+            description: p.name,
+            qty: 1,
+            unitPrice: p.sellPrice,
+          ),
         ],
         discount: 0,
         vatRate: 0,
@@ -408,7 +433,7 @@ void main() {
         DateTime.now().add(const Duration(days: 1)),
       );
       expect(lines.fold<int>(0, (s, l) => s + l.qty), 3);
-      expect(lines.fold<double>(0, (s, l) => s + l.profit), 150);
+      expect(lines.fold<double>(0, (s, l) => s + l.profit), 75);
     },
   );
 

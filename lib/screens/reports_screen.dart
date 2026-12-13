@@ -48,7 +48,7 @@ class _Report {
     required this.byMethod,
     required this.refunds,
   });
-  final List<SoldLine> lines; // voided sales excluded, returned units removed
+  final List<SoldLine> lines; // sales and negative refunds in their own periods
   final List<Sale> sales; // completed only
   final int invoiceCount;
   final List<Product> products;
@@ -169,11 +169,18 @@ class _ReportsScreenState extends State<ReportsScreen> {
             const SizedBox(width: 8),
             FutureBuilder<_Report>(
               future: _future,
-              builder: (_, s) => Button(
+              builder: (_, s) => FilledButton(
                 onPressed: s.data == null
                     ? null
                     : () => _exportCsv(s.data!, range),
-                child: const Text('Export CSV'),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(FluentIcons.download, size: 14),
+                    SizedBox(width: 8),
+                    Text('Export CSV'),
+                  ],
+                ),
               ),
             ),
           ],
@@ -182,6 +189,21 @@ class _ReportsScreenState extends State<ReportsScreen> {
       content: FutureBuilder<_Report>(
         future: _future,
         builder: (context, snap) {
+          if (snap.hasError) {
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Reports could not be loaded.'),
+                  const SizedBox(height: 12),
+                  Button(
+                    onPressed: () => _setRange(_rangeIdx),
+                    child: const Text('Try again'),
+                  ),
+                ],
+              ),
+            );
+          }
           if (!snap.hasData) return const Center(child: ProgressRing());
           final r = snap.data!;
           return ListView(
@@ -195,6 +217,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     _Kpi(
                       'Net sales',
                       peso.format(r.revenue),
+                      dark: true,
                       sub:
                           '${r.sales.length} POS · ${r.invoiceCount} invoice${r.invoiceCount == 1 ? '' : 's'}',
                     ),
@@ -210,6 +233,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     _Kpi(
                       'Cost of goods',
                       peso.format(r.cogs),
+                      muted: true,
                       sub:
                           '${r.lines.fold<int>(0, (s, l) => s + l.qty)} units sold',
                     ),
@@ -225,6 +249,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     _Kpi(
                       'Discounts given',
                       peso.format(r.discounts),
+                      muted: true,
                       sub: r.gross > 0 && r.discounts > 0
                           ? '${(r.discounts / r.gross * 100).toStringAsFixed(1)}% of gross sales'
                           : 'none this period',
@@ -270,17 +295,18 @@ class _ReportsScreenState extends State<ReportsScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+          padding: const EdgeInsets.fromLTRB(22, 20, 22, 14),
           child: Row(
             children: [
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-              const Spacer(),
               if (trailing != null)
                 Text(
                   trailing,
@@ -296,7 +322,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   );
 
   Widget _row(String a, String b, String c, {bool head = false}) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
     decoration: const BoxDecoration(
       border: Border(bottom: BorderSide(color: kBorder)),
     ),
@@ -343,7 +369,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     );
     final stockRetail = r.products.fold<double>(
       0,
-      (s, p) => s + p.sellPrice * p.quantity,
+      (s, p) => s + p.retailPrice * p.quantity,
     );
 
     Widget kv(String k, String v, {bool alert = false}) => Padding(
@@ -472,26 +498,64 @@ class _ReportsScreenState extends State<ReportsScreen> {
 }
 
 class _Kpi extends StatelessWidget {
-  const _Kpi(this.label, this.value, {this.sub});
+  const _Kpi(
+    this.label,
+    this.value, {
+    this.sub,
+    this.dark = false,
+    this.muted = false,
+  });
   final String label;
   final String value;
   final String? sub;
+  final bool dark;
+  final bool muted;
 
   @override
   Widget build(BuildContext context) => Expanded(
-    child: Panel(
+    child: Container(
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: dark
+            ? kInk
+            : muted
+            ? const Color(0xFFE2E3DF)
+            : Colors.white,
+        borderRadius: BorderRadius.circular(22),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: const TextStyle(color: kMuted, fontSize: 12)),
-          const SizedBox(height: 4),
           Text(
-            value,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+            label,
+            style: TextStyle(
+              color: dark ? const Color(0xFFCBCECA) : kMuted,
+              fontSize: 12,
+            ),
           ),
+          const SizedBox(height: 12),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: TextStyle(
+                color: dark ? Colors.white : kInk,
+                fontSize: 27,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.9,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           if (sub != null)
-            Text(sub!, style: const TextStyle(color: kMuted, fontSize: 12)),
+            Text(
+              sub!,
+              style: TextStyle(
+                color: dark ? const Color(0xFFCBCECA) : kMuted,
+                fontSize: 12,
+              ),
+            ),
         ],
       ),
     ),
@@ -530,12 +594,24 @@ class _DailyChart extends StatelessWidget {
       buckets[k] = (buckets[k] ?? 0) + l.revenue;
     }
     final maxV = buckets.values.fold<double>(0, (a, b) => b > a ? b : a);
+    final minV = buckets.values.fold<double>(0, (a, b) => b < a ? b : a);
+    final top = maxV == 0 && minV == 0 ? 1.0 : maxV;
+    final span = top - minV;
+    final baseline = top / span;
     final labelFmt = monthly
         ? DateFormat('MMM')
         : (days <= 7 ? DateFormat('EEE') : DateFormat('d'));
-    final accent = FluentTheme.of(context).accentColor;
+    final entries = buckets.entries.toList();
+    final lastActive = entries.lastIndexWhere((e) => e.value != 0);
+    final total = buckets.values.fold<double>(0, (sum, value) => sum + value);
+    final axisFormat = NumberFormat.compactCurrency(
+      locale: 'en_PH',
+      symbol: '₱',
+      decimalDigits: 0,
+    );
 
     return Panel(
+      padding: const EdgeInsets.all(22),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -549,70 +625,192 @@ class _DailyChart extends StatelessWidget {
                 ),
               ),
               const Spacer(),
-              Text(
-                'peak ${peso.format(maxV)}',
-                style: const TextStyle(color: kMuted, fontSize: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0F1EE),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  range.label,
+                  style: const TextStyle(fontSize: 11, color: kMuted),
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
+          Text(
+            peso.format(total),
+            style: const TextStyle(
+              fontSize: 30,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -1,
+            ),
+          ),
+          Text(
+            '${DateFormat('MMM d, yyyy').format(range.from)} – '
+            '${DateFormat('MMM d, yyyy').format(range.to.subtract(const Duration(days: 1)))}',
+            style: const TextStyle(color: kMuted, fontSize: 12),
+          ),
+          const SizedBox(height: 24),
           SizedBox(
-            height: 220,
+            height: 210,
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                for (final e in buckets.entries)
-                  Expanded(
-                    child: Tooltip(
-                      message:
-                          '${DateFormat(monthly ? 'MMMM yyyy' : 'EEE, MMM d').format(e.key)}\n${peso.format(e.value)}',
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: buckets.length > 20 ? 1 : 4,
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            Expanded(
-                              child: Align(
-                                alignment: Alignment.bottomCenter,
-                                child: FractionallySizedBox(
-                                  heightFactor: maxV == 0
-                                      ? 0.01
-                                      : (e.value / maxV).clamp(0.01, 1.0),
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      color: e.value > 0 ? accent : kBorder,
-                                      borderRadius: const BorderRadius.vertical(
-                                        top: Radius.circular(3),
-                                      ),
+                SizedBox(
+                  width: 48,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 22),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (var i = 0; i <= 4; i++)
+                          Text(
+                            axisFormat.format(top - span * i / 4),
+                            style: const TextStyle(fontSize: 10, color: kMuted),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: CustomPaint(
+                          painter: _RevenueGrid(baseline),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (var i = 0; i < entries.length; i++)
+                                Expanded(
+                                  child: Tooltip(
+                                    message:
+                                        '${DateFormat(monthly ? 'MMMM yyyy' : 'EEE, MMM d').format(entries[i].key)}\n${peso.format(entries[i].value)}',
+                                    child: LayoutBuilder(
+                                      builder: (context, constraints) {
+                                        final value = entries[i].value;
+                                        final barHeight =
+                                            value.abs() /
+                                            span *
+                                            constraints.maxHeight;
+                                        final barTop = value >= 0
+                                            ? (top - value) /
+                                                  span *
+                                                  constraints.maxHeight
+                                            : baseline * constraints.maxHeight;
+                                        final inset =
+                                            ((constraints.maxWidth - 48) / 2)
+                                                .clamp(
+                                                  entries.length > 20
+                                                      ? 2.0
+                                                      : 4.0,
+                                                  double.infinity,
+                                                );
+                                        return Stack(
+                                          children: [
+                                            Positioned(
+                                              top: barTop,
+                                              height: barHeight,
+                                              left: inset,
+                                              right: inset,
+                                              child: DecoratedBox(
+                                                decoration: BoxDecoration(
+                                                  color: value < 0
+                                                      ? const Color(0xFF7D514C)
+                                                      : i == lastActive
+                                                      ? kInk
+                                                      : const Color(0xFFBEC1BB),
+                                                  borderRadius:
+                                                      BorderRadius.circular(9),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                      },
                                     ),
                                   ),
                                 ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        height: 14,
+                        child: Row(
+                          children: [
+                            for (final e in entries)
+                              Expanded(
+                                child: Text(
+                                  entries.length > 15 &&
+                                          e.key.day % 5 != 1 &&
+                                          !monthly
+                                      ? ''
+                                      : labelFmt.format(e.key),
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    color: kMuted,
+                                  ),
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              buckets.length > 15 &&
-                                      e.key.day % 5 != 1 &&
-                                      !monthly
-                                  ? ''
-                                  : labelFmt.format(e.key),
-                              style: const TextStyle(
-                                fontSize: 10,
-                                color: kMuted,
-                              ),
-                            ),
                           ],
                         ),
                       ),
-                    ),
+                    ],
                   ),
+                ),
               ],
             ),
           ),
+          if (lines.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Text(
+                'No sales or refunds in this period.',
+                style: TextStyle(color: kMuted, fontSize: 12),
+              ),
+            ),
         ],
       ),
     );
   }
+}
+
+class _RevenueGrid extends CustomPainter {
+  const _RevenueGrid(this.baseline);
+  final double baseline;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = kBorder
+      ..strokeWidth = 1;
+    for (var i = 0; i <= 4; i++) {
+      final y = (size.height * i / 4).clamp(0.5, size.height - 0.5);
+      for (var x = 0.0; x < size.width; x += 6) {
+        canvas.drawLine(
+          Offset(x, y),
+          Offset((x + 3).clamp(0, size.width), y),
+          paint,
+        );
+      }
+    }
+    canvas.drawLine(
+      Offset(0, size.height * baseline),
+      Offset(size.width, size.height * baseline),
+      paint..color = const Color(0xFFADB1AA),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_RevenueGrid oldDelegate) =>
+      baseline != oldDelegate.baseline;
 }

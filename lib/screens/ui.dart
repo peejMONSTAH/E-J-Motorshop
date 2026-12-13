@@ -6,8 +6,58 @@ import '../data/database.dart';
 
 /// Shared visual pieces so every screen looks the same.
 
-const kBorder = Color(0xFFE4E4E7);
-const kMuted = Color(0xFF71717A);
+const kBorder = Color(0xFFE0E1DD);
+const kMuted = Color(0xFF686E69);
+const kAccent = Color(0xFF161817);
+const kInk = Color(0xFF161817);
+const kCanvas = Color(0xFFEEEEEC);
+const kSurface = Color(0xFFFFFFFF);
+
+/// One shared, offline type and color system for the whole counter workspace.
+FluentThemeData workshopTheme() => FluentThemeData(
+  brightness: Brightness.light,
+  fontFamily: 'Geist',
+  accentColor: kAccent.toAccentColor(),
+  activeColor: Colors.white,
+  scaffoldBackgroundColor: kCanvas,
+  cardColor: kSurface,
+  visualDensity: VisualDensity.standard,
+  typography: const Typography.raw(
+    title: TextStyle(
+      fontSize: 32,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -1.2,
+      color: kInk,
+      height: 1.25,
+    ),
+    subtitle: TextStyle(
+      fontSize: 20,
+      fontWeight: FontWeight.w600,
+      color: kInk,
+      height: 1.3,
+    ),
+    bodyLarge: TextStyle(fontSize: 18, color: kInk, height: 1.4),
+    body: TextStyle(
+      fontSize: 14,
+      fontWeight: FontWeight.w400,
+      color: kInk,
+      height: 1.4,
+      fontFeatures: [FontFeature.tabularFigures()],
+    ),
+    bodyStrong: TextStyle(
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      color: kInk,
+      height: 1.4,
+    ),
+    caption: TextStyle(
+      fontSize: 12,
+      color: kMuted,
+      fontWeight: FontWeight.w400,
+      height: 1.4,
+    ),
+  ),
+);
 
 /// Scales the whole UI (text, controls, spacing, dialogs) by one factor.
 ///
@@ -123,7 +173,7 @@ class Panel extends StatelessWidget {
       padding: padding,
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(22),
         border: Border.all(color: kBorder),
       ),
       child: child,
@@ -219,6 +269,7 @@ Pill invoiceStatusPill(String status, {bool overdue = false}) =>
 
 Pill poStatusPill(String status) => switch (status) {
   'ordered' => const Pill('Ordered', Tone.info),
+  'partially_received' => const Pill('Partly received', Tone.warn),
   'received' => const Pill('Received', Tone.good),
   'cancelled' => const Pill('Cancelled', Tone.neutral),
   _ => const Pill('Draft', Tone.neutral),
@@ -271,7 +322,7 @@ class ListRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
         decoration: BoxDecoration(
           color: selected
-              ? const Color(0xFFFEF2F2)
+              ? const Color(0xFFE7E8E4)
               : states.isHovered
               ? const Color(0xFFF4F4F5)
               : Colors.transparent,

@@ -21,6 +21,102 @@ final _time = DateFormat('h:mm a');
 bool overCashierLimit(double discount, double base) =>
     base > 0 && discount / base * 100 > Session.maxCashierDiscountPct + 0.001;
 
+/// Review the price tier for every item before taking payment.
+Future<bool?> chooseCheckoutPrices(
+  BuildContext context,
+  List<CartLine> cart, {
+  double discount = 0,
+}) {
+  final tiers = [for (final line in cart) line.priceTier];
+  double lineTotal(int i) {
+    final line = cart[i];
+    return (line.product.priceFor(tiers[i]) * line.qty - line.lineDiscount)
+        .clamp(0, double.infinity)
+        .toDouble();
+  }
+
+  return showDialog<bool>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setLocal) => ContentDialog(
+        constraints: const BoxConstraints(maxWidth: 620),
+        title: const Text('Choose selling or retail'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Choose a price for each item. Prices are automatic.'),
+            const SizedBox(height: 16),
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  children: [
+                    for (var i = 0; i < cart.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${cart[i].product.name} ×${cart[i].qty}',
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            ComboBox<PriceTier>(
+                              key: ValueKey('checkout-price-$i'),
+                              value: tiers[i],
+                              items: [
+                                for (final tier in [
+                                  PriceTier.retail,
+                                  PriceTier.selling,
+                                ])
+                                  ComboBoxItem(
+                                    value: tier,
+                                    child: Text(
+                                      '${tier == PriceTier.retail ? 'Retail (+30%)' : 'Selling (+25%)'} ${peso.format(cart[i].product.priceFor(tier))}',
+                                    ),
+                                  ),
+                              ],
+                              onChanged: (tier) {
+                                if (tier != null) {
+                                  setLocal(() => tiers[i] = tier);
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Amount due ${peso.format(money((List.generate(cart.length, lineTotal).fold<double>(0, (a, b) => a + b) - discount).clamp(0, double.infinity).toDouble()))}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ],
+        ),
+        actions: [
+          Button(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Back'),
+          ),
+          FilledButton(
+            onPressed: () {
+              for (var i = 0; i < cart.length; i++) {
+                cart[i].selectPrice(tiers[i]);
+              }
+              Navigator.pop(ctx, true);
+            },
+            child: const Text('Continue to payment'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 // ---------------------------------------------------------------- payment
 
 class PaymentResult {
@@ -580,12 +676,17 @@ Future<Customer?> pickCustomer(
 
 // ---------------------------------------------------------------- line edit
 
-/// Edit quantity, price and discount of one cart line. Returns false if the
+/// Edit price type, quantity and discount of one cart line. Returns false if the
 /// line should be removed, true if changed, null if cancelled.
-Future<bool?> editCartLine(BuildContext context, CartLine line) async {
+Future<bool?> editCartLine(
+  BuildContext context,
+  CartLine line, {
+  int? maxQuantity,
+}) async {
   final p = line.product;
+  final available = maxQuantity ?? p.quantity;
   final qty = TextEditingController(text: '${line.qty}');
-  final price = TextEditingController(text: line.unitPrice.toStringAsFixed(2));
+  var tier = line.priceTier;
   final disc = TextEditingController(
     text: line.lineDiscount > 0 ? line.lineDiscount.toStringAsFixed(2) : '',
   );
@@ -597,7 +698,7 @@ Future<bool?> editCartLine(BuildContext context, CartLine line) async {
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setLocal) {
         final q = int.tryParse(qty.text.trim()) ?? 0;
-        final unit = _num(price);
+        final unit = p.priceFor(tier);
         final gross = unit * q;
         final d = percent ? gross * _num(disc) / 100 : _num(disc);
         final total = (gross - d).clamp(0, double.infinity);
@@ -605,27 +706,26 @@ Future<bool?> editCartLine(BuildContext context, CartLine line) async {
         Future<void> save() async {
           if (q <= 0)
             return setLocal(() => error = 'Quantity must be at least 1.');
-          if (q > p.quantity)
-            return setLocal(() => error = 'Only ${p.quantity} in stock.');
+          if (q > available)
+            return setLocal(
+              () => error =
+                  'Only $available available for this line (including other cart lines).',
+            );
           if (unit <= 0) return setLocal(() => error = 'Enter a price.');
           if (d > gross + 0.001)
             return setLocal(
               () => error = 'Discount is more than the line total.',
             );
-          final priceChanged = (unit - p.sellPrice).abs() > 0.004;
-          final dropped = money(
-            p.sellPrice * q - (gross - d),
-          ); // total given away vs list price
-          if (priceChanged && unit < p.sellPrice ||
-              overCashierLimit(dropped, p.sellPrice * q)) {
+          if (overCashierLimit(d, unit * q)) {
             final ok = await requireAdmin(
               ctx,
-              'Price/discount on ${p.name}: ${peso.format(p.sellPrice * q)} → ${peso.format(gross - d)}',
+              'Price/discount on ${p.name}: ${peso.format(unit * q)} → ${peso.format(gross - d)}',
             );
             if (ok == null) return;
           }
           line
             ..qty = q
+            ..priceTier = tier
             ..unitPrice = money(unit)
             ..lineDiscount = money(d);
           if (ctx.mounted) Navigator.pop(ctx, true);
@@ -639,7 +739,7 @@ Future<bool?> editCartLine(BuildContext context, CartLine line) async {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'List price ${peso.format(p.sellPrice)} · ${p.quantity} in stock',
+                'Retail price ${peso.format(p.retailPrice)} · ${p.quantity} in stock',
                 style: const TextStyle(color: kMuted),
               ),
               const SizedBox(height: 12),
@@ -666,12 +766,24 @@ Future<bool?> editCartLine(BuildContext context, CartLine line) async {
                   const SizedBox(width: 10),
                   Expanded(
                     child: InfoLabel(
-                      label: 'Unit price (₱)',
-                      child: TextBox(
-                        controller: price,
-                        inputFormatters: _digits,
-                        onChanged: (_) => setLocal(() {}),
-                        onSubmitted: (_) => save(),
+                      label: 'Price type',
+                      child: ComboBox<PriceTier>(
+                        value: tier,
+                        items: [
+                          for (final option in [
+                            PriceTier.retail,
+                            PriceTier.selling,
+                          ])
+                            ComboBoxItem(
+                              value: option,
+                              child: Text(
+                                '${option == PriceTier.retail ? 'Retail' : 'Selling'} ${peso.format(p.priceFor(option))}',
+                              ),
+                            ),
+                        ],
+                        onChanged: (value) {
+                          if (value != null) setLocal(() => tier = value);
+                        },
                       ),
                     ),
                   ),
@@ -855,6 +967,13 @@ Future<double?> askSaleDiscount(
 
 // ---------------------------------------------------------------- held sales
 
+/// Old held sales have no sale discount. Clamp after rebuilding current stock.
+double heldSaleDiscount(HeldSale h, double subtotal) {
+  final data = jsonDecode(h.data) as Map<String, dynamic>;
+  final value = (data['discount'] as num?)?.toDouble() ?? 0;
+  return money(value.clamp(0, subtotal).toDouble());
+}
+
 Future<String?> askHoldLabel(BuildContext context, String suggestion) {
   final ctrl = TextEditingController(text: suggestion);
   return showDialog<String>(
@@ -912,19 +1031,27 @@ Future<String?> askHoldLabel(BuildContext context, String suggestion) {
       continue;
     }
     var q = raw['qty'] as int;
-    if (q > p.quantity) {
-      notes.add('${p.name}: only ${p.quantity} left (was $q).');
-      q = p.quantity;
+    final used = cart
+        .where((l) => l.product.id == p.id)
+        .fold<int>(0, (sum, l) => sum + l.qty);
+    final available = p.quantity > used ? p.quantity - used : 0;
+    if (q > available) {
+      notes.add('${p.name}: only $available left for this line (was $q).');
+      q = available;
     }
     if (q <= 0) continue;
-    cart.add(
-      CartLine(
-        p,
-        q,
-        unitPrice: (raw['unitPrice'] as num).toDouble(),
-        lineDiscount: (raw['lineDiscount'] as num).toDouble(),
-      ),
+    final line = CartLine(
+      p,
+      q,
+      priceTier: raw['priceTier'] == 'retail'
+          ? PriceTier.retail
+          : PriceTier.selling,
+      lineDiscount: (raw['lineDiscount'] as num).toDouble(),
     );
+    line.lineDiscount = money(
+      line.lineDiscount.clamp(0, line.gross).toDouble(),
+    );
+    cart.add(line);
   }
   return (cart, data['customer'] as String?, notes);
 }
@@ -957,7 +1084,12 @@ Future<HeldSale?> showHeldSales(BuildContext context, List<Product> products) {
                 for (final h in held)
                   () {
                     final (cart, customer, _) = restoreHeld(h, products);
-                    final total = cart.fold<double>(0, (s, l) => s + l.total);
+                    final subtotal = money(
+                      cart.fold<double>(0, (s, l) => s + l.total),
+                    );
+                    final total = money(
+                      subtotal - heldSaleDiscount(h, subtotal),
+                    );
                     final n = cart.fold<int>(0, (s, l) => s + l.qty);
                     return ListRow(
                       onTap: () => Navigator.pop(ctx, h),
@@ -1169,6 +1301,7 @@ Future<void> showShiftPanel(BuildContext context, Shift shift) async {
                     const SizedBox(height: 4),
                     kv('Opening cash', shift.openingCash),
                     kv('Cash sales', s.byType['sale'] ?? 0),
+                    kv('Invoice collections', s.byType['invoice_payment'] ?? 0),
                     if ((s.byType['refund'] ?? 0) != 0)
                       kv('Cash refunds', s.byType['refund']!),
                     if ((s.byType['void'] ?? 0) != 0)

@@ -6,9 +6,13 @@ import 'package:intl/intl.dart';
 
 import '../data/database.dart';
 import '../main.dart';
+import '../services/approval.dart';
+import '../services/barcode_listener.dart';
+import '../services/esc_pos.dart';
 import '../services/labels.dart';
 import '../services/receipt.dart';
 import '../services/session.dart';
+import '../services/sale_draft.dart';
 import 'pos_dialogs.dart';
 import 'receipts_dialog.dart';
 import 'ui.dart';
@@ -18,10 +22,10 @@ class PosScreen extends StatefulWidget {
   const PosScreen({super.key});
 
   @override
-  State<PosScreen> createState() => _PosScreenState();
+  PosScreenState createState() => PosScreenState();
 }
 
-class _PosScreenState extends State<PosScreen> {
+class PosScreenState extends State<PosScreen> {
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
   final List<StreamSubscription> _subs = [];
@@ -40,10 +44,196 @@ class _PosScreenState extends State<PosScreen> {
   String _filter = 'all'; // all | top | cat:<id>
   int _pendingQty = 1; // from typing "5*"
   bool _busy = false;
+  bool _cartActionPending = false;
+  SaleDraftStore? _draftStore;
+  bool _draftReady = false;
+  bool _draftStarted = false;
+  bool _draftErrorShown = false;
+
+  bool get hasUnfinishedSale => _cart.isNotEmpty || !_draftReady;
+  bool get saleBusy => _busy || _cartActionPending;
+
+  SaleDraft? _snapshot() => _draftStore?.snapshot(
+    _cart,
+    customer: _customer,
+    discount: _saleDiscount,
+  );
+
+  void _saveDraft() {
+    if (!mounted || !_draftReady || _draftStore == null) return;
+    _draftStore!.save(_snapshot());
+    unawaited(
+      _draftStore!.flush().catchError((Object e) {
+        if (mounted && !_draftErrorShown) {
+          _draftErrorShown = true;
+          showToast(
+            context,
+            '$e. Keep the POS open and try again.',
+            severity: InfoBarSeverity.error,
+          );
+        }
+      }),
+    );
+  }
+
+  Future<bool> confirmLeave(String action) async {
+    if (saleBusy) {
+      showToast(
+        context,
+        'Finish or cancel the current sale action first.',
+        severity: InfoBarSeverity.warning,
+      );
+      return false;
+    }
+    // An unreadable saved draft remains untouched if the user exits.
+    if (!_draftReady) return true;
+    _cartActionPending = true;
+    try {
+      if (_cart.isNotEmpty) {
+        final leave = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => ContentDialog(
+            title: const Text('Unfinished sale'),
+            content: const Text(
+              'Save this sale as a recovery draft before leaving? It will be offered when you next sign in at this station.',
+            ),
+            actions: [
+              Button(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Keep editing'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text('Save draft and $action'),
+              ),
+            ],
+          ),
+        );
+        if (leave != true || !mounted) return false;
+      }
+      _saveDraft();
+      await _draftStore?.flush();
+      return true;
+    } catch (e) {
+      if (mounted)
+        showToast(
+          context,
+          'Cannot $action until the draft is saved: $e',
+          severity: InfoBarSeverity.error,
+        );
+      return false;
+    } finally {
+      _cartActionPending = false;
+    }
+  }
+
+  Future<void> _recoverDraft() async {
+    if (_cartActionPending || _draftReady) return;
+    _cartActionPending = true;
+    try {
+      final draft = await _draftStore?.load();
+      if (!mounted) return;
+      if (draft != null) {
+        final restore = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => ContentDialog(
+            title: const Text('Recover unfinished sale?'),
+            content: const Text(
+              'An unfinished sale was saved for your account at this station. Stock and prices will be checked again.',
+            ),
+            actions: [
+              Button(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Discard draft'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Restore sale'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || restore == null) return;
+        if (restore) {
+          final held = draft.asHeldSale;
+          final (cart, name, notes) = restoreHeld(held, _products);
+          final savedLines = draft.data['lines'] as List;
+          for (final line in cart) {
+            final saved = savedLines
+                .where(
+                  (raw) =>
+                      raw['productId'] == line.product.id &&
+                      raw['priceTier'] == line.priceTier.name,
+                )
+                .firstOrNull;
+            if (saved != null &&
+                saved['unitPrice'] is num &&
+                ((saved['unitPrice'] as num).toDouble() - line.unitPrice)
+                        .abs() >
+                    0.004) {
+              notes.add(
+                '${line.product.name}: updated to the current ${line.priceTier.name} price.',
+              );
+            }
+          }
+          final customers = await db.watchCustomers().first;
+          if (!mounted) return;
+          final customer = customers
+              .where(
+                (c) => draft.customerId != null
+                    ? c.id == draft.customerId
+                    : c.name == name,
+              )
+              .firstOrNull;
+          setState(() {
+            _cart.addAll(cart);
+            _customer = customer;
+            _saleDiscount = heldSaleDiscount(held, _subtotal);
+            _draftReady = true;
+          });
+          _saveDraft();
+          if (notes.isNotEmpty)
+            showToast(
+              context,
+              notes.join(' '),
+              severity: InfoBarSeverity.warning,
+            );
+        } else {
+          _draftStore!.save(null);
+          await _draftStore!.flush();
+          if (mounted) setState(() => _draftReady = true);
+        }
+      } else {
+        setState(() => _draftReady = true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final discard = await confirm(
+        context,
+        'Saved sale could not be read',
+        'Your saved sale has been preserved. Retry recovery, or explicitly discard it to start a new sale.\n$e',
+        action: 'Discard saved draft',
+      );
+      if (discard && mounted) {
+        try {
+          _draftStore!.save(null);
+          await _draftStore!.flush();
+          if (mounted) setState(() => _draftReady = true);
+        } catch (e) {
+          if (mounted)
+            showToast(
+              context,
+              'Could not discard draft: $e',
+              severity: InfoBarSeverity.error,
+            );
+        }
+      }
+    } finally {
+      _cartActionPending = false;
+    }
+  }
 
   double get _subtotal => money(_cart.fold<double>(0, (s, l) => s + l.total));
-  double get _lineDiscounts =>
-      money(_cart.fold<double>(0, (s, l) => s + l.lineDiscount));
   double get _total => money(_subtotal - _saleDiscount.clamp(0, _subtotal));
   int get _itemCount => _cart.fold(0, (s, l) => s + l.qty);
   String? get _me => Session.user?.name;
@@ -51,6 +241,16 @@ class _PosScreenState extends State<PosScreen> {
   @override
   void initState() {
     super.initState();
+    final userId = Session.user?.id;
+    if (userId != null) {
+      _draftStore = SaleDraftStore(
+        db,
+        userId: userId,
+        station: Session.stationName,
+      );
+    } else {
+      _draftReady = true;
+    }
     _subs.add(
       db.watchProducts().listen((items) {
         setState(() {
@@ -61,6 +261,15 @@ class _PosScreenState extends State<PosScreen> {
             l.product = byId[l.product.id]!; // fresh stock numbers
           }
         });
+        if (!_draftStarted) {
+          _draftStarted = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) unawaited(_recoverDraft());
+          });
+        } else if (!_busy && !_cartActionPending) {
+          _clampSaleDiscount();
+          _saveDraft();
+        }
       }),
     );
     _subs.add(
@@ -95,7 +304,9 @@ class _PosScreenState extends State<PosScreen> {
     super.dispose();
   }
 
-  void _focusSearch() => _searchFocus.requestFocus();
+  void _focusSearch() {
+    if (mounted) _searchFocus.requestFocus();
+  }
 
   // ------------------------------------------------------------ products
 
@@ -132,6 +343,7 @@ class _PosScreenState extends State<PosScreen> {
       _cart.where((l) => l.product.id == p.id).fold(0, (s, l) => s + l.qty);
 
   void _add(Product p, [int? qty]) {
+    if (_busy || _cartActionPending || !_draftReady) return;
     final n = qty ?? _pendingQty;
     final have = _inCart(p);
     if (have + n > p.quantity) {
@@ -148,7 +360,10 @@ class _PosScreenState extends State<PosScreen> {
       final line = _cart
           .where(
             (l) =>
-                l.product.id == p.id && !l.priceChanged && l.lineDiscount == 0,
+                l.product.id == p.id &&
+                l.priceTier == PriceTier.retail &&
+                !l.priceChanged &&
+                l.lineDiscount == 0,
           )
           .firstOrNull;
       if (line != null) {
@@ -157,10 +372,11 @@ class _PosScreenState extends State<PosScreen> {
           ..remove(line)
           ..insert(0, line); // most recent on top
       } else {
-        _cart.insert(0, CartLine(p, n));
+        _cart.insert(0, CartLine(p, n, priceTier: PriceTier.retail));
       }
       _pendingQty = 1;
     });
+    _saveDraft();
   }
 
   /// Enter: "5*" sets the next quantity, "5*CODE" adds 5, an exact barcode/SKU
@@ -222,8 +438,27 @@ class _PosScreenState extends State<PosScreen> {
 
   // ------------------------------------------------------------ cart actions
 
-  Future<void> _editLine(CartLine l) async {
-    final r = await editCartLine(context, l);
+  Future<void> _runCartAction(Future<void> Function() action) async {
+    if (_busy || _cartActionPending || !_draftReady) return;
+    _cartActionPending = true;
+    try {
+      await action();
+    } finally {
+      _cartActionPending = false;
+      _saveDraft();
+    }
+  }
+
+  Future<void> _editLine(CartLine l) => _runCartAction(() => _editCartLine(l));
+
+  Future<void> _editCartLine(CartLine l) async {
+    if (_busy) return;
+    final r = await editCartLine(
+      context,
+      l,
+      maxQuantity: l.product.quantity - (_inCart(l.product) - l.qty),
+    );
+    if (!mounted || _busy) return;
     if (r == false) setState(() => _cart.remove(l));
     if (r == true) setState(() {});
     _clampSaleDiscount();
@@ -235,53 +470,121 @@ class _PosScreenState extends State<PosScreen> {
   }
 
   void _setQty(CartLine l, int q) {
+    if (_busy || _cartActionPending || !_draftReady) return;
     setState(() {
       if (q <= 0) {
         _cart.remove(l);
-      } else if (q <= l.product.quantity) {
+      } else if (q + _inCart(l.product) - l.qty <= l.product.quantity) {
         l.qty = q;
         if (l.lineDiscount > l.gross) l.lineDiscount = l.gross;
       }
     });
     _clampSaleDiscount();
+    _saveDraft();
   }
 
-  Future<void> _discount() async {
-    if (_cart.isEmpty) return;
+  Future<void> _discount() => _runCartAction(_discountSale);
+
+  Future<void> _discountSale() async {
+    if (_cart.isEmpty || _busy) return;
     final d = await askSaleDiscount(context, _subtotal, _saleDiscount);
-    if (d != null) setState(() => _saleDiscount = d);
+    if (d != null && mounted && !_busy) setState(() => _saleDiscount = d);
     _focusSearch();
   }
 
-  Future<void> _chooseCustomer() async {
+  Future<void> _chooseCustomer() => _runCartAction(_chooseSaleCustomer);
+
+  Future<void> _chooseSaleCustomer() async {
+    if (_busy) return;
     final c = await pickCustomer(context, current: _customer);
-    if (c != null) setState(() => _customer = c);
+    if (c != null && mounted && !_busy) setState(() => _customer = c);
     _focusSearch();
   }
 
-  void _clearSale() => setState(() {
-    _cart.clear();
-    _saleDiscount = 0;
-    _customer = null;
-    _pendingQty = 1;
-  });
+  void _clearSale({bool afterCheckout = false, bool persist = true}) {
+    if (!mounted || (_busy && !afterCheckout)) return;
+    setState(() {
+      _cart.clear();
+      _saleDiscount = 0;
+      _customer = null;
+      _pendingQty = 1;
+    });
+    if (persist) _saveDraft();
+  }
 
-  Future<void> _hold() async {
-    if (_cart.isEmpty) return;
+  Future<void> _clearSaleShortcut() => _runCartAction(_clearSaleConfirmed);
+
+  Future<void> _clearSaleConfirmed() async {
+    if (_cart.isEmpty || _busy) return;
+    final ok = await confirm(
+      context,
+      'Clear this sale?',
+      'All items will be removed.',
+      action: 'Clear',
+    );
+    if (ok && mounted) {
+      _clearSale();
+      _focusSearch();
+    }
+  }
+
+  Future<void> _openReceiptsShortcut() async {
+    await showReceipts(context, shift: _shift);
+    _focusSearch();
+  }
+
+  void _onEscape() {
+    _search.clear();
+    setState(() {
+      _query = '';
+      _pendingQty = 1;
+    });
+    _focusSearch();
+  }
+
+  Future<void> _hold() => _runCartAction(_holdSale);
+
+  Future<void> _holdSale() async {
+    if (_cart.isEmpty || _busy) return;
     final label = await askHoldLabel(
       context,
       _customer?.name ?? 'Sale ${DateFormat('h:mm a').format(DateTime.now())}',
     );
-    if (label == null) return;
-    await db.holdSale(label, _cart, cashier: _me, customer: _customer?.name);
-    _clearSale();
+    if (label == null || !mounted || _busy) return;
+    _saveDraft();
+    try {
+      await _draftStore?.flush();
+      await db.transaction(() async {
+        await db.holdSale(
+          label,
+          _cart,
+          cashier: _me,
+          customer: _customer?.name,
+          discount: _saleDiscount,
+        );
+        await _draftStore?.writeInTransaction(null);
+      });
+      _draftStore?.acceptCommitted(null);
+    } catch (e) {
+      if (mounted)
+        showToast(
+          context,
+          'Could not hold sale: $e',
+          severity: InfoBarSeverity.error,
+        );
+      return;
+    }
+    _clearSale(persist: false);
     if (mounted) showToast(context, 'Sale held as "$label"');
     _focusSearch();
   }
 
-  Future<void> _resume() async {
+  Future<void> _resume() => _runCartAction(_resumeSale);
+
+  Future<void> _resumeSale() async {
+    if (_busy) return;
     final h = await showHeldSales(context, _products);
-    if (h == null || !mounted) return;
+    if (h == null || !mounted || _busy) return;
     if (_cart.isNotEmpty) {
       final swap = await confirm(
         context,
@@ -289,14 +592,7 @@ class _PosScreenState extends State<PosScreen> {
         'The sale on screen will be put on hold so you can resume "${h.label}".',
         action: 'Hold and resume',
       );
-      if (!swap || !mounted) return;
-      await db.holdSale(
-        _customer?.name ??
-            'Sale ${DateFormat('h:mm a').format(DateTime.now())}',
-        _cart,
-        cashier: _me,
-        customer: _customer?.name,
-      );
+      if (!swap || !mounted || _busy) return;
     }
     final (cart, customerName, notes) = restoreHeld(h, _products);
     Customer? customer;
@@ -305,12 +601,51 @@ class _PosScreenState extends State<PosScreen> {
           .where((c) => c.name == customerName)
           .firstOrNull;
     }
-    await db.deleteHeldSale(h.id);
+    final subtotal = money(cart.fold<double>(0, (s, l) => s + l.total));
+    final discount = heldSaleDiscount(h, subtotal);
+    final nextDraft = _draftStore?.snapshot(
+      cart,
+      customer: customer,
+      discount: discount,
+    );
+    _saveDraft();
+    try {
+      await _draftStore?.flush();
+      await db.transaction(() async {
+        final current = await (db.select(
+          db.heldSales,
+        )..where((t) => t.id.equals(h.id))).getSingleOrNull();
+        if (current == null)
+          throw StateError('This held sale has already been resumed.');
+        if (_cart.isNotEmpty) {
+          await db.holdSale(
+            _customer?.name ??
+                'Sale ${DateFormat('h:mm a').format(DateTime.now())}',
+            _cart,
+            cashier: _me,
+            customer: _customer?.name,
+            discount: _saleDiscount,
+          );
+        }
+        await db.deleteHeldSale(h.id);
+        await _draftStore?.writeInTransaction(nextDraft);
+      });
+      _draftStore?.acceptCommitted(nextDraft);
+    } catch (e) {
+      if (mounted)
+        showToast(
+          context,
+          'Could not resume sale: $e',
+          severity: InfoBarSeverity.error,
+        );
+      return;
+    }
+    if (!mounted || _busy) return;
     setState(() {
       _cart
         ..clear()
         ..addAll(cart);
-      _saleDiscount = 0;
+      _saleDiscount = discount;
       _customer = customer;
     });
     if (mounted && notes.isNotEmpty)
@@ -323,7 +658,7 @@ class _PosScreenState extends State<PosScreen> {
   Future<Shift?> _ensureShift() async {
     if (_shift != null) return _shift;
     final s = await askOpenShift(context);
-    if (s != null) setState(() => _shift = s);
+    if (s != null && mounted) setState(() => _shift = s);
     return s;
   }
 
@@ -337,42 +672,117 @@ class _PosScreenState extends State<PosScreen> {
   }
 
   Future<void> _pay() async {
-    if (_cart.isEmpty || _busy) return;
+    if (_cart.isEmpty || _busy || _cartActionPending || !_draftReady) return;
+    setState(() => _busy = true);
+    try {
+      await _takePayment();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+      _saveDraft();
+      _focusSearch();
+    }
+  }
+
+  Future<void> _takePayment() async {
+    final pricesConfirmed = await chooseCheckoutPrices(
+      context,
+      _cart,
+      discount: _saleDiscount,
+    );
+    if (pricesConfirmed != true || !mounted) return;
+    setState(() {});
+    _clampSaleDiscount();
+    _saveDraft();
+    // The product stream and cart use mutable lines. Freeze the approved sale
+    // before awaiting approval, payment and the database transaction.
+    final checkoutCart = [
+      for (final line in _cart)
+        CartLine(
+          line.product,
+          line.qty,
+          unitPrice: line.unitPrice,
+          priceTier: line.priceTier,
+          lineDiscount: line.lineDiscount,
+        ),
+    ];
+    final checkoutDiscount = _saleDiscount;
+    final checkoutTotal = money(
+      checkoutCart.fold<double>(0, (s, l) => s + l.total) - checkoutDiscount,
+    );
+    final checkoutItems = checkoutCart.fold<int>(0, (s, l) => s + l.qty);
+    final lineDiscounts = money(
+      checkoutCart.fold<double>(0, (s, l) => s + l.lineDiscount),
+    );
+    var discountApproved = Session.isAdmin;
+    if (!discountApproved &&
+        combinedDiscountPct(checkoutCart, checkoutDiscount) >
+            Session.maxCashierDiscountPct + 0.001) {
+      final approver = await requireAdmin(
+        context,
+        'Combined item and sale discounts '
+        '${combinedDiscountPct(checkoutCart, checkoutDiscount).toStringAsFixed(2)}% '
+        '(cashier limit ${Session.maxCashierDiscountPct.toStringAsFixed(2)}%)',
+      );
+      if (approver == null || !mounted) return;
+      discountApproved = true;
+    }
     final shift = await _ensureShift();
     if (shift == null || !mounted) return;
     final result = await showDialog<PaymentResult>(
       context: context,
-      builder: (_) =>
-          PaymentDialog(total: _total, items: _itemCount, customer: _customer),
+      builder: (_) => PaymentDialog(
+        total: checkoutTotal,
+        items: checkoutItems,
+        customer: _customer,
+      ),
     );
     if (result == null || !mounted) return _focusSearch();
-    setState(() => _busy = true);
     try {
       final customer = result.customer ?? _customer;
-      final sale = await db.checkout(
-        cart: _cart,
-        discount: _saleDiscount,
-        payments: result.payments,
-        cashTendered: result.cashTendered,
-        customerName: customer?.name,
-        customerId: customer?.id,
-        cashier: _me,
-        shiftId: shift.id,
-      );
-      if (_lineDiscounts > 0 ||
-          _saleDiscount > 0 ||
-          _cart.any((l) => l.priceChanged)) {
+      _saveDraft();
+      await _draftStore?.flush();
+      final sale = await db.transaction(() async {
+        final committed = await db.checkout(
+          cart: checkoutCart,
+          discount: checkoutDiscount,
+          payments: result.payments,
+          cashTendered: result.cashTendered,
+          customerName: customer?.name,
+          customerId: customer?.id,
+          cashier: _me,
+          shiftId: shift.id,
+          maxDiscountPct: Session.maxCashierDiscountPct,
+          discountApproved: discountApproved,
+        );
+        await _draftStore?.writeInTransaction(null);
+        return committed;
+      });
+      _draftStore?.acceptCommitted(null);
+      // Clear immediately after commit, even if a later audit/print fails.
+      _clearSale(afterCheckout: true, persist: false);
+      if (lineDiscounts > 0 ||
+          checkoutDiscount > 0 ||
+          checkoutCart.any((l) => l.priceChanged)) {
         await db.audit(
           _me,
           'Discounted sale',
-          'Receipt ${sale.receiptNo}: line discounts ${_lineDiscounts.toStringAsFixed(2)}, sale discount ${_saleDiscount.toStringAsFixed(2)}',
+          'Receipt ${sale.receiptNo}: line discounts ${lineDiscounts.toStringAsFixed(2)}, sale discount ${checkoutDiscount.toStringAsFixed(2)}',
         );
       }
       if (!mounted) return;
-      _clearSale();
       _loadTop();
-      if (Session.autoPrintReceipt)
+      if (Session.autoPrintReceipt) {
         unawaited(printReceipt(db, sale, direct: true));
+      } else if (Session.kickDrawerOnSale &&
+          Session.isEscPosPrinter &&
+          Session.printerIp.isNotEmpty) {
+        unawaited(
+          EscPosPrinter.kickCashDrawer(
+            host: Session.printerIp,
+            port: Session.printerPort,
+          ),
+        );
+      }
       await _showDone(sale);
     } catch (e) {
       if (mounted) {
@@ -383,7 +793,6 @@ class _PosScreenState extends State<PosScreen> {
         );
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
       _focusSearch();
     }
   }
@@ -476,58 +885,152 @@ class _PosScreenState extends State<PosScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.f9): _pay,
-        const SingleActivator(LogicalKeyboardKey.f4): _focusSearch,
-        const SingleActivator(LogicalKeyboardKey.f6): _discount,
-        const SingleActivator(LogicalKeyboardKey.f7): _hold,
-        const SingleActivator(LogicalKeyboardKey.f8): _resume,
-        const SingleActivator(LogicalKeyboardKey.escape): () {
-          _search.clear();
-          setState(() {
-            _query = '';
-            _pendingQty = 1;
-          });
-          _focusSearch();
-        },
+    return BarcodeScannerScope(
+      onScan: (code) {
+        if (!_busy && !_cartActionPending) {
+          _onEnter(code);
+        }
       },
-      child: ScaffoldPage(
-        header: PageHeader(
-          title: const Text('Point of Sale'),
-          commandBar: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _shiftChip(),
-              const SizedBox(width: 8),
-              Button(
-                onPressed: _resume,
-                child: Text(
-                  _heldCount == 0 ? 'Held  (F8)' : 'Held ($_heldCount)  (F8)',
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.f1): _focusSearch,
+          const SingleActivator(LogicalKeyboardKey.f2): _chooseCustomer,
+          const SingleActivator(LogicalKeyboardKey.f3): _discount,
+          const SingleActivator(LogicalKeyboardKey.f4): _clearSaleShortcut,
+          const SingleActivator(LogicalKeyboardKey.f6): _discount,
+          const SingleActivator(LogicalKeyboardKey.f7): _hold,
+          const SingleActivator(LogicalKeyboardKey.f8): _resume,
+          const SingleActivator(LogicalKeyboardKey.f9): _pay,
+          const SingleActivator(LogicalKeyboardKey.f10): _shiftButton,
+          const SingleActivator(LogicalKeyboardKey.f12): _openReceiptsShortcut,
+          const SingleActivator(LogicalKeyboardKey.escape): _onEscape,
+        },
+        child: ScaffoldPage(
+          header: PageHeader(
+            title: const Text(
+              'Point of Sale',
+              style: TextStyle(
+                fontSize: 32,
+                fontWeight: FontWeight.w600,
+                color: kInk,
+                letterSpacing: -1,
+              ),
+            ),
+            commandBar: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!_draftReady) ...[
+                    Button(
+                      onPressed: _recoverDraft,
+                      child: const Text('Recover draft'),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  _shiftChip(),
+                  const SizedBox(width: 8),
+                  Button(
+                    onPressed: _resume,
+                    child: Text(
+                      _heldCount == 0
+                          ? 'Held  (F8)'
+                          : 'Held ($_heldCount)  (F8)',
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Button(
+                    onPressed: _openReceiptsShortcut,
+                    child: const Text('Receipts  (F12)'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          content: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final cartWidth = (constraints.maxWidth * 0.32).clamp(
+                        350.0,
+                        420.0,
+                      );
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(child: _productsPanel()),
+                          const SizedBox(width: 16),
+                          SizedBox(width: cartWidth, child: _cartPanel()),
+                        ],
+                      );
+                    },
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Button(
-                onPressed: () async {
-                  await showReceipts(context, shift: _shift);
-                  _focusSearch();
-                },
-                child: const Text('Receipts'),
-              ),
-            ],
+                const SizedBox(height: 8),
+                _shortcutsHelperBar(),
+              ],
+            ),
           ),
         ),
-        content: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(child: _productsPanel()),
-              const SizedBox(width: 16),
-              SizedBox(width: 410, child: _cartPanel()),
-            ],
-          ),
+      ),
+    );
+  }
+
+  Widget _shortcutsHelperBar() {
+    Widget badge(String key, String label) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: const Color(0xFFE5E6E2),
+          borderRadius: BorderRadius.circular(7),
         ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              key,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: kInk,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Text(label, style: const TextStyle(fontSize: 11, color: kMuted)),
+          ],
+        ),
+      );
+    }
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          badge('F1', 'Search'),
+          const SizedBox(width: 6),
+          badge('F2', 'Customer'),
+          const SizedBox(width: 6),
+          badge('F3', 'Discount'),
+          const SizedBox(width: 6),
+          badge('F4', 'Clear'),
+          const SizedBox(width: 6),
+          badge('F7', 'Hold'),
+          const SizedBox(width: 6),
+          badge('F8', 'Resume'),
+          const SizedBox(width: 6),
+          badge('F9', 'Pay'),
+          const SizedBox(width: 6),
+          badge('F10', 'Shift'),
+          const SizedBox(width: 6),
+          badge('F12', 'Receipts'),
+          const SizedBox(width: 6),
+          badge('Esc', 'Reset'),
+        ],
       ),
     );
   }
@@ -575,9 +1078,18 @@ class _PosScreenState extends State<PosScreen> {
           focusNode: _searchFocus,
           autofocus: true,
           placeholder:
-              'Scan barcode, or type name / SKU / model  ·  type 5* to set quantity  (F4)',
+              'Scan barcode, or type name / SKU / model  ·  type 5* to set quantity  (F1)',
           style: const TextStyle(fontSize: 16),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          decoration: WidgetStateProperty.resolveWith(
+            (states) => BoxDecoration(
+              color: kSurface,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: states.isFocused ? kInk : const Color(0xFFDCDDDA),
+              ),
+            ),
+          ),
           prefix: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -590,7 +1102,7 @@ class _PosScreenState extends State<PosScreen> {
                   padding: const EdgeInsets.only(left: 8),
                   child: GestureDetector(
                     onTap: () => setState(() => _pendingQty = 1),
-                    child: Pill('×$_pendingQty next', Tone.info),
+                    child: Pill('×$_pendingQty next', Tone.neutral),
                   ),
                 ),
             ],
@@ -608,19 +1120,41 @@ class _PosScreenState extends State<PosScreen> {
           onChanged: _onSearchChanged,
           onSubmitted: _onEnter,
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 14),
         SizedBox(
-          height: 32,
+          height: 38,
           child: ListView(
             scrollDirection: Axis.horizontal,
             children: [
               for (final (key, label) in chips)
                 Padding(
                   padding: const EdgeInsets.only(right: 6),
-                  child: ToggleButton(
-                    checked: _filter == key,
-                    onChanged: (_) => setState(() => _filter = key),
-                    child: Text(label),
+                  child: Button(
+                    onPressed: () => setState(() => _filter = key),
+                    style: ButtonStyle(
+                      padding: const WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                      ),
+                      backgroundColor: WidgetStateProperty.resolveWith(
+                        (states) => _filter == key
+                            ? kInk
+                            : states.isHovered
+                            ? const Color(0xFFDDDEDA)
+                            : const Color(0xFFE5E6E2),
+                      ),
+                      foregroundColor: WidgetStatePropertyAll(
+                        _filter == key ? Colors.white : kInk,
+                      ),
+                      shape: WidgetStatePropertyAll(
+                        RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                      ),
+                    ),
+                    child: Semantics(
+                      selected: _filter == key,
+                      child: Text(label),
+                    ),
                   ),
                 ),
             ],
@@ -644,10 +1178,10 @@ class _PosScreenState extends State<PosScreen> {
                 )
               : GridView.builder(
                   gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                    maxCrossAxisExtent: 240,
-                    mainAxisExtent: 124,
-                    crossAxisSpacing: 10,
-                    mainAxisSpacing: 10,
+                    maxCrossAxisExtent: 290,
+                    mainAxisExtent: 184,
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 12,
                   ),
                   itemCount: items.length,
                   itemBuilder: (_, i) => _ProductTile(
@@ -671,16 +1205,19 @@ class _PosScreenState extends State<PosScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+            padding: const EdgeInsets.fromLTRB(20, 18, 12, 12),
             child: Row(
               children: [
-                Flexible(
+                Expanded(
                   child: Text(
                     'Current sale',
                     overflow: TextOverflow.ellipsis,
-                    style: FluentTheme.of(
-                      context,
-                    ).typography.subtitle?.copyWith(fontSize: 17),
+                    style: FluentTheme.of(context).typography.subtitle
+                        ?.copyWith(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.4,
+                        ),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -689,7 +1226,7 @@ class _PosScreenState extends State<PosScreen> {
                     '$_itemCount item${_itemCount == 1 ? '' : 's'}',
                     Tone.neutral,
                   ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 Tooltip(
                   message: 'Hold this sale (F7)',
                   child: IconButton(
@@ -698,29 +1235,17 @@ class _PosScreenState extends State<PosScreen> {
                   ),
                 ),
                 Tooltip(
-                  message: 'Clear sale',
+                  message: 'Clear sale  (F4)',
                   child: IconButton(
                     icon: const Icon(FluentIcons.delete, size: 14),
-                    onPressed: _cart.isEmpty
-                        ? null
-                        : () async {
-                            if (await confirm(
-                              context,
-                              'Clear this sale?',
-                              'All items will be removed.',
-                              action: 'Clear',
-                            )) {
-                              _clearSale();
-                            }
-                            _focusSearch();
-                          },
+                    onPressed: _cart.isEmpty ? null : _clearSaleShortcut,
                   ),
                 ),
               ],
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: HoverButton(
               onPressed: _chooseCustomer,
               builder: (_, states) => Container(
@@ -730,10 +1255,9 @@ class _PosScreenState extends State<PosScreen> {
                 ),
                 decoration: BoxDecoration(
                   color: states.isHovered
-                      ? const Color(0xFFF4F4F5)
-                      : const Color(0xFFFAFAFA),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: kBorder),
+                      ? const Color(0xFFE4E5E1)
+                      : const Color(0xFFF1F2EF),
+                  borderRadius: BorderRadius.circular(14),
                 ),
                 child: Row(
                   children: [
@@ -747,7 +1271,12 @@ class _PosScreenState extends State<PosScreen> {
                     ),
                     if (_customer != null)
                       GestureDetector(
-                        onTap: () => setState(() => _customer = null),
+                        onTap: () {
+                          if (_busy || _cartActionPending || !_draftReady)
+                            return;
+                          setState(() => _customer = null);
+                          _saveDraft();
+                        },
                         child: const Icon(
                           FluentIcons.cancel,
                           size: 10,
@@ -783,12 +1312,33 @@ class _PosScreenState extends State<PosScreen> {
           Expanded(
             child: _cart.isEmpty
                 ? const Center(
-                    child: Padding(
+                    child: SingleChildScrollView(
                       padding: EdgeInsets.all(24),
-                      child: Text(
-                        'Scan an item or click a product\non the left to start.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: kMuted),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            FluentIcons.shopping_cart,
+                            size: 38,
+                            color: kMuted,
+                          ),
+                          SizedBox(height: 18),
+                          Text(
+                            'Ready for your next customer',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w600,
+                              color: kInk,
+                            ),
+                          ),
+                          SizedBox(height: 8),
+                          Text(
+                            'Scan an item or click a product\non the left to start.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: kMuted, height: 1.5),
+                          ),
+                        ],
                       ),
                     ),
                   )
@@ -800,7 +1350,7 @@ class _PosScreenState extends State<PosScreen> {
           ),
           const Divider(),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -811,11 +1361,17 @@ class _PosScreenState extends State<PosScreen> {
                       'Sale discount',
                       style: TextStyle(color: kMuted),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 4),
                     HyperlinkButton(
+                      style: const ButtonStyle(
+                        padding: WidgetStatePropertyAll(
+                          EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                        ),
+                      ),
                       onPressed: _cart.isEmpty ? null : _discount,
                       child: Text(
-                        _saleDiscount > 0 ? 'Change (F6)' : 'Add (F6)',
+                        _saleDiscount > 0 ? 'Change (F3)' : 'Add (F3)',
+                        style: const TextStyle(fontSize: 12),
                       ),
                     ),
                     const Spacer(),
@@ -834,15 +1390,18 @@ class _PosScreenState extends State<PosScreen> {
                     Text(
                       peso.format(_total),
                       style: const TextStyle(
-                        fontSize: 30,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 34,
+                        fontWeight: FontWeight.w600,
+                        color: kInk,
+                        letterSpacing: -1,
+                        fontFeatures: [FontFeature.tabularFigures()],
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 10),
                 SizedBox(
-                  height: 52,
+                  height: 56,
                   child: FilledButton(
                     onPressed: _cart.isEmpty || _busy ? null : _pay,
                     child: const Text(
@@ -868,7 +1427,10 @@ class _PosScreenState extends State<PosScreen> {
       children: [
         Text(l, style: const TextStyle(color: kMuted)),
         const Spacer(),
-        Text(r),
+        Text(
+          r,
+          style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+        ),
       ],
     ),
   );
@@ -879,14 +1441,14 @@ class _PosScreenState extends State<PosScreen> {
       if (l.priceChanged)
         'price ${peso.format(l.unitPrice)} (list ${peso.format(p.sellPrice)})'
       else
-        '${peso.format(l.unitPrice)} each',
+        '${l.priceTier == PriceTier.retail ? 'Retail' : 'Selling'} ${peso.format(l.unitPrice)} each',
       if (l.lineDiscount > 0) '−${peso.format(l.lineDiscount)}',
     ].join(' · ');
     return HoverButton(
       onPressed: () => _editLine(l),
       builder: (_, states) => Container(
-        color: states.isHovered ? const Color(0xFFFAFAFA) : null,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        color: states.isHovered ? const Color(0xFFF1F2EF) : null,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -903,11 +1465,15 @@ class _PosScreenState extends State<PosScreen> {
                 const SizedBox(width: 8),
                 Text(
                   peso.format(l.total),
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: 6),
             Row(
               children: [
                 Expanded(
@@ -942,7 +1508,7 @@ class _PosScreenState extends State<PosScreen> {
                       : null,
                 ),
                 Tooltip(
-                  message: 'Edit price, quantity or discount',
+                  message: 'Edit price type, quantity or discount',
                   child: IconButton(
                     icon: const Icon(FluentIcons.edit, size: 13),
                     onPressed: () => _editLine(l),
@@ -975,18 +1541,20 @@ class _ProductTile extends StatelessWidget {
     return HoverButton(
       onPressed: disabled ? null : onTap,
       builder: (context, states) => Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(18),
         decoration: BoxDecoration(
           color: disabled && inCart == 0
-              ? const Color(0xFFF4F4F5)
-              : Colors.white,
-          borderRadius: BorderRadius.circular(8),
+              ? const Color(0xFFE2E3DF)
+              : states.isHovered
+              ? const Color(0xFFF9FAF7)
+              : kSurface,
+          borderRadius: BorderRadius.circular(22),
           border: Border.all(
             color: inCart > 0
-                ? FluentTheme.of(context).accentColor
+                ? kInk
                 : states.isHovered && !disabled
-                ? const Color(0xFFA1A1AA)
-                : kBorder,
+                ? const Color(0xFF91948E)
+                : Colors.white,
             width: inCart > 0 ? 1.5 : 1,
           ),
         ),
@@ -998,7 +1566,7 @@ class _ProductTile extends StatelessWidget {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  ProductImage(path: p.imagePath, width: 44, height: 44),
+                  ProductImage(path: p.imagePath, width: 60, height: 60),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
@@ -1009,8 +1577,10 @@ class _ProductTile extends StatelessWidget {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
+                            fontSize: 15,
                             fontWeight: FontWeight.w600,
-                            height: 1.2,
+                            color: kInk,
+                            height: 1.25,
                           ),
                         ),
                         const SizedBox(height: 2),
@@ -1021,7 +1591,7 @@ class _ProductTile extends StatelessWidget {
                           ].whereType<String>().join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11, color: kMuted),
+                          style: const TextStyle(fontSize: 12, color: kMuted),
                         ),
                       ],
                     ),
@@ -1029,25 +1599,55 @@ class _ProductTile extends StatelessWidget {
                 ],
               ),
               const Spacer(),
+              const Text(
+                'Retail',
+                style: TextStyle(fontSize: 11, color: kMuted),
+              ),
+              const SizedBox(height: 3),
               Row(
                 children: [
-                  Text(
-                    peso.format(p.sellPrice),
-                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  Expanded(
+                    child: Text(
+                      peso.format(p.retailPrice),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 22,
+                        color: kInk,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: -0.6,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
                   ),
-                  const Spacer(),
+                  const SizedBox(width: 6),
                   if (inCart > 0)
-                    Pill('×$inCart', Tone.info)
+                    Pill('×$inCart', Tone.neutral)
                   else
-                    Text(
-                      p.quantity <= 0 ? 'Out' : '${p.quantity} left',
-                      style: TextStyle(
-                        fontSize: 11,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
                         color: p.quantity <= 0
-                            ? const Color(0xFFB91C1C)
+                            ? const Color(0xFFFDECEC)
                             : p.quantity <= p.reorderLevel
-                            ? const Color(0xFFB45309)
-                            : kMuted,
+                            ? const Color(0xFFEEE9DF)
+                            : const Color(0xFFF0F1ED),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        p.quantity <= 0 ? 'Out' : '${p.quantity} left',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: p.quantity <= 0
+                              ? const Color(0xFFB91C1C)
+                              : p.quantity <= p.reorderLevel
+                              ? const Color(0xFF96500C)
+                              : kMuted,
+                        ),
                       ),
                     ),
                 ],

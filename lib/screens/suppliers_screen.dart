@@ -231,7 +231,9 @@ class _PoDetail extends StatelessWidget {
                         child: const Text('Mark as ordered'),
                         onPressed: () => db.setPoStatus(po.id, 'ordered'),
                       ),
-                    if (po.status == 'draft' || po.status == 'ordered')
+                    if (po.status == 'draft' ||
+                        po.status == 'ordered' ||
+                        po.status == 'partially_received')
                       FilledButton(
                         child: const Text('Receive stock'),
                         onPressed: () => _receive(context, po, items),
@@ -296,7 +298,7 @@ class _PoDetail extends StatelessWidget {
                                   Text(p.name),
                                   Text(
                                     '${i.qty} × ${peso.format(i.unitCost)}'
-                                    '${po.status == 'received' ? ' · received ${i.receivedQty}' : ' · on hand ${p.quantity}'}',
+                                    '${(po.status == 'received' || po.status == 'partially_received') ? ' · received ${i.receivedQty} of ${i.qty}' : ' · on hand ${p.quantity}'}',
                                     style: const TextStyle(
                                       fontSize: 12,
                                       color: kMuted,
@@ -352,55 +354,85 @@ Future<void> _receive(
     for (final (i, _) in items)
       i.id: TextEditingController(text: '${i.qty - i.receivedQty}'),
   };
+  String? error;
   await showDialog(
     context: context,
-    builder: (ctx) => ContentDialog(
-      constraints: const BoxConstraints(maxWidth: 560),
-      title: Text('Receive ${po.poNo}'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Text(
-            'Enter what actually arrived. Stock goes up and cost prices update.',
-            style: TextStyle(color: kMuted),
-          ),
-          const SizedBox(height: 12),
-          for (final (i, p) in items)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
-                children: [
-                  Expanded(child: Text('${p.name}  (ordered ${i.qty})')),
-                  SizedBox(
-                    width: 90,
-                    child: TextBox(
-                      controller: ctrls[i.id],
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    ),
-                  ),
-                ],
-              ),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setLocal) => ContentDialog(
+        constraints: const BoxConstraints(maxWidth: 560),
+        title: Text('Receive ${po.poNo}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (error != null)
+              InfoBar(title: Text(error!), severity: InfoBarSeverity.error),
+            const Text(
+              'Enter what actually arrived. Stock goes up and cost prices update.',
+              style: TextStyle(color: kMuted),
             ),
+            const SizedBox(height: 12),
+            for (final (i, p) in items)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${p.name}  (remaining ${i.qty - i.receivedQty})',
+                      ),
+                    ),
+                    SizedBox(
+                      width: 90,
+                      child: TextBox(
+                        controller: ctrls[i.id],
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+        actions: [
+          Button(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            child: const Text('Receive into stock'),
+            onPressed: () async {
+              final received = {
+                for (final e in ctrls.entries)
+                  e.key: int.tryParse(e.value.text) ?? 0,
+              };
+              for (final (item, product) in items) {
+                final count = received[item.id]!;
+                if (count < 0 || count > item.qty - item.receivedQty) {
+                  return setLocal(
+                    () => error =
+                        'Quantity for ${product.name} exceeds the remaining order.',
+                  );
+                }
+              }
+              if (!received.values.any((qty) => qty > 0)) {
+                return setLocal(
+                  () => error = 'Enter at least one received item.',
+                );
+              }
+              try {
+                await db.receivePurchaseOrder(po, received);
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (context.mounted) showToast(context, 'Stock received');
+              } catch (e) {
+                if (ctx.mounted) setLocal(() => error = '$e');
+              }
+            },
+          ),
         ],
       ),
-      actions: [
-        Button(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          child: const Text('Receive into stock'),
-          onPressed: () async {
-            await db.receivePurchaseOrder(po, {
-              for (final e in ctrls.entries)
-                e.key: int.tryParse(e.value.text) ?? 0,
-            });
-            if (ctx.mounted) Navigator.pop(ctx);
-            if (context.mounted) showToast(context, 'Stock received');
-          },
-        ),
-      ],
     ),
   );
 }

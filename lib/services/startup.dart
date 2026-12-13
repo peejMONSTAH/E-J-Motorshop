@@ -10,8 +10,10 @@ import '../data/database.dart';
 import '../main.dart';
 import '../screens/login_screen.dart';
 import '../screens/ui.dart';
+import '../screens/shop_logo.dart';
 import 'backup.dart';
 import 'session.dart';
+import 'branding.dart';
 
 class AlreadyRunning implements Exception {}
 
@@ -45,8 +47,8 @@ Future<bool> _otherInstanceRunning() async {
       '/NH',
       '/FO',
       'CSV',
-    ]);
-    final count = '$r.stdout'
+    ]).timeout(const Duration(seconds: 3));
+    final count = '${r.stdout}'
         .toLowerCase()
         .split('\n')
         .where((l) => l.contains('"motorshop.exe"'))
@@ -72,7 +74,11 @@ class _StartupGateState extends State<StartupGate> {
 
   Future<void> _init() async {
     if (await _otherInstanceRunning()) throw AlreadyRunning();
-    if (_dbOpened) await db.close();
+    if (_dbOpened) {
+      await BackupScheduler.instance.stop();
+      await db.close();
+    }
+    await Backups.recoverInterruptedRestore();
     db = AppDatabase();
     _dbOpened = true;
     await Session.reload().timeout(
@@ -83,9 +89,11 @@ class _StartupGateState extends State<StartupGate> {
     );
     // The backup must never hold up the counter; run it in the background.
     unawaited(
-      Backups.autoDaily().catchError(
-        (Object e, StackTrace s) => logError('auto backup', e, s),
-      ),
+      BackupScheduler.instance
+          .start(db)
+          .catchError(
+            (Object e, StackTrace s) => logError('backup scheduler', e, s),
+          ),
     );
   }
 
@@ -95,14 +103,19 @@ class _StartupGateState extends State<StartupGate> {
       future: _ready,
       builder: (context, snap) {
         if (snap.connectionState != ConnectionState.done) {
-          return const ScaffoldPage(
+          return ScaffoldPage(
             content: Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  ProgressRing(),
-                  SizedBox(height: 16),
-                  Text('Starting Motorshop…', style: TextStyle(color: kMuted)),
+                  const ShopLogo(size: 112),
+                  const SizedBox(height: 20),
+                  const ProgressRing(),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Starting ${ShopBrand.name}…',
+                    style: TextStyle(color: kMuted),
+                  ),
                 ],
               ),
             ),

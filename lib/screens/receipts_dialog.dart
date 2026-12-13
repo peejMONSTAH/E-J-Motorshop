@@ -451,7 +451,14 @@ class _Detail extends StatelessWidget {
   );
 }
 
-Future<bool?> _voidDialog(BuildContext context, Sale sale, Shift? shift) async {
+Future<bool?> _voidDialog(BuildContext context, Sale sale, Shift? shift) =>
+    showVoidSaleDialog(context, sale, shift: shift);
+
+Future<bool?> showVoidSaleDialog(
+  BuildContext context,
+  Sale sale, {
+  Shift? shift,
+}) async {
   final reason = TextEditingController();
   return showDialog<bool>(
     context: context,
@@ -522,7 +529,16 @@ Future<bool?> _returnDialog(
   Sale sale,
   List<SaleItem> items,
   Shift? shift,
-) async {
+) => showReturnItemsDialog(context, sale, items, shift: shift);
+
+Future<bool?> showReturnItemsDialog(
+  BuildContext context,
+  Sale sale,
+  List<SaleItem> items, {
+  Shift? shift,
+}) async {
+  final refunded = await db.refundedByItem(sale.id);
+  if (!context.mounted) return null;
   final qty = {for (final i in items) i.id: 0};
   final reason = TextEditingController();
   var method = 'cash';
@@ -533,7 +549,15 @@ Future<bool?> _returnDialog(
         final amount = money(
           items.fold<double>(
             0,
-            (s, i) => s + AppDatabase.netUnit(sale, i) * (qty[i.id] ?? 0),
+            (s, i) =>
+                s +
+                AppDatabase.refundAmount(
+                  sale,
+                  items,
+                  i,
+                  qty[i.id] ?? 0,
+                  refunded[i.id] ?? 0,
+                ),
           ),
         );
         return ContentDialog(

@@ -27,13 +27,9 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
-  });
-
-  // Flutter can complete the first frame before the "show window" callback is
-  // registered. The following call ensures a frame is pending to ensure the
-  // window is shown. It is a no-op if the first frame hasn't completed yet.
+  // Dart owns showing the window after its first frame has rasterized. A second
+  // Show(SW_SHOWNORMAL) here can undo the startup maximize and invalidate the
+  // freshly created rendering surface.
   flutter_controller_->ForceRedraw();
 
   return true;
@@ -62,6 +58,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_SHOWWINDOW:
+      // Present a fresh frame when the prepared, initially hidden view becomes
+      // visible; no manual resize should be needed to wake up rendering.
+      if (wparam && flutter_controller_) {
+        flutter_controller_->ForceRedraw();
+      }
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:drift/drift.dart' show Value;
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/material.dart' as m;
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:intl/intl.dart';
 import 'package:trina_grid/trina_grid.dart';
 
@@ -12,6 +14,9 @@ import '../main.dart';
 import '../services/labels.dart';
 import '../services/images.dart';
 import '../services/session.dart';
+import '../services/product_import.dart';
+import '../services/product_import_reader.dart';
+import 'product_import_dialog.dart';
 import 'ui.dart';
 
 class ProductsScreen extends StatefulWidget {
@@ -30,6 +35,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
   String _query = '';
   bool _lowOnly = false;
   int? _selectedId;
+  bool _importing = false;
 
   Product? get _selected => _selectedId == null
       ? null
@@ -81,6 +87,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
           'qty': TrinaCell(value: p.quantity),
           'cost': TrinaCell(value: p.costPrice),
           'price': TrinaCell(value: p.sellPrice),
+          'retail': TrinaCell(value: p.retailPrice),
         },
       ),
   ];
@@ -211,13 +218,69 @@ class _ProductsScreenState extends State<ProductsScreen> {
         },
       ),
       money('Cost', 'cost'),
-      money('Price', 'price'),
+      money('Selling', 'price'),
+      money('Retail', 'retail'),
     ];
   }
 
   Future<void> _newProduct() async {
     final id = await showProductDialog(context);
     if (id != null) setState(() => _selectedId = id);
+  }
+
+  Future<void> _importProducts() async {
+    if (!Session.isAdmin || _importing) return;
+    setState(() => _importing = true);
+    try {
+      final picked = await openFile(
+        acceptedTypeGroups: const [
+          XTypeGroup(
+            label: 'Products (CSV or Excel .xlsx)',
+            extensions: ['csv', 'xlsx'],
+          ),
+        ],
+      );
+      if (picked == null || !mounted) return;
+      if (await picked.length() > 10 * 1024 * 1024) {
+        throw const FormatException('Choose a file smaller than 10 MB.');
+      }
+      final parsed = await compute(
+        readProductImportFile,
+        ImportReadRequest(
+          bytes: await picked.readAsBytes(),
+          filename: picked.name,
+        ),
+      );
+      if (!mounted) return;
+      final count = await showProductImportDialog(
+        context,
+        file: parsed,
+        filename: picked.name,
+        importer: ProductImporter(db),
+      );
+      if (count != null && mounted) {
+        showToast(
+          context,
+          'Imported $count reviewed product${count == 1 ? '' : 's'}.',
+        );
+      }
+    } on FormatException catch (error) {
+      if (mounted)
+        showToast(
+          context,
+          error.message.toString(),
+          severity: InfoBarSeverity.error,
+        );
+    } catch (_) {
+      if (mounted)
+        showToast(
+          context,
+          'Could not read this file. Close it in Excel and choose a valid CSV or .xlsx workbook.',
+          severity: InfoBarSeverity.error,
+        );
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
   }
 
   @override
@@ -248,6 +311,27 @@ class _ProductsScreenState extends State<ProductsScreen> {
                 },
               ),
               const SizedBox(width: 16),
+              if (Session.isAdmin) ...[
+                Button(
+                  onPressed: _importing ? null : _importProducts,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_importing)
+                        const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: ProgressRing(strokeWidth: 2),
+                        )
+                      else
+                        const Icon(FluentIcons.upload, size: 14),
+                      const SizedBox(width: 8),
+                      Text(_importing ? 'Reading file…' : 'Import products'),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
               if (Session.isAdmin)
                 FilledButton(
                   onPressed: _newProduct,
@@ -339,15 +423,15 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                   borderColor: kBorder,
                                   gridBackgroundColor: Colors.white,
                                   rowColor: Colors.white,
-                                  activatedColor: const Color(0xFFFEF2F2),
+                                  activatedColor: const Color(0xFFE7E8E4),
                                   activatedBorderColor: Colors.transparent,
                                   inactivatedBorderColor: Colors.transparent,
                                   enableCellBorderVertical: false,
                                   enableColumnBorderVertical: false,
                                   enableRowHoverColor: true,
-                                  rowHoveredColor: const Color(0xFFF4F4F5),
-                                  rowHeight: 42,
-                                  columnHeight: 40,
+                                  rowHoveredColor: const Color(0xFFF2F3F0),
+                                  rowHeight: 46,
+                                  columnHeight: 44,
                                   // Thin divider instead of the default "< >" resize glyph.
                                   columnResizeWidget: Container(
                                     width: 1,
@@ -356,12 +440,14 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                   ),
                                   iconColor: kMuted,
                                   columnTextStyle: const TextStyle(
-                                    fontSize: 12,
+                                    fontFamily: 'Geist',
+                                    fontSize: 13,
                                     fontWeight: FontWeight.w600,
                                     color: kMuted,
                                   ),
                                   cellTextStyle: const TextStyle(
-                                    fontSize: 13,
+                                    fontFamily: 'Geist',
+                                    fontSize: 14,
                                     color: Color(0xFF18181B),
                                   ),
                                 ),
@@ -536,7 +622,8 @@ class _DetailPanelState extends State<_DetailPanel> {
                 Row(
                   children: [
                     fact('Cost', peso.format(p.costPrice)),
-                    fact('Price', peso.format(p.sellPrice)),
+                    fact('Selling', peso.format(p.sellPrice)),
+                    fact('Retail', peso.format(p.retailPrice)),
                     fact('Reorder at', '${p.reorderLevel}'),
                   ],
                 ),
@@ -759,7 +846,12 @@ Future<int?> showProductDialog(
     'fits': TextEditingController(text: p?.compatibility),
     'unit': TextEditingController(text: p?.unit ?? 'pc'),
     'cost': TextEditingController(text: p?.costPrice.toStringAsFixed(2)),
-    'price': TextEditingController(text: p?.sellPrice.toStringAsFixed(2)),
+    'price': TextEditingController(
+      text: ((p?.costPrice ?? 0) * 1.25).toStringAsFixed(2),
+    ),
+    'retail': TextEditingController(
+      text: (p?.retailPrice ?? 0).toStringAsFixed(2),
+    ),
     'reorder': TextEditingController(text: '${p?.reorderLevel ?? 5}'),
     'location': TextEditingController(text: p?.location),
     'opening': TextEditingController(text: '0'),
@@ -781,7 +873,20 @@ Future<int?> showProductDialog(
           width: width,
           child: InfoLabel(
             label: label,
-            child: TextBox(controller: c[key], placeholder: hint),
+            child: TextBox(
+              controller: c[key],
+              placeholder: hint,
+              readOnly: key == 'price' || key == 'retail',
+              onChanged: key == 'cost'
+                  ? (value) {
+                      c['price']!.text = ((double.tryParse(value) ?? 0) * 1.25)
+                          .toStringAsFixed(2);
+                      c['retail']!.text = money(
+                        (double.tryParse(value) ?? 0) * 1.30,
+                      ).toStringAsFixed(2);
+                    }
+                  : null,
+            ),
           ),
         );
 
@@ -802,7 +907,12 @@ Future<int?> showProductDialog(
             compatibility: Value(opt('fits')),
             unit: Value(opt('unit') ?? 'pc'),
             costPrice: Value(double.tryParse(c['cost']!.text) ?? 0),
-            sellPrice: Value(double.tryParse(c['price']!.text) ?? 0),
+            sellPrice: Value(
+              double.parse(
+                ((double.tryParse(c['cost']!.text) ?? 0) * 1.25)
+                    .toStringAsFixed(2),
+              ),
+            ),
             reorderLevel: Value(int.tryParse(c['reorder']!.text) ?? 5),
             location: Value(opt('location')),
             imagePath: Value(image),
@@ -908,7 +1018,8 @@ Future<int?> showProductDialog(
                     field('brand', 'Brand'),
                     field('fits', 'Fits models', hint: 'Click 125, Mio i 125'),
                     field('cost', 'Cost price (₱)', width: 132),
-                    field('price', 'Selling price (₱)', width: 132),
+                    field('price', 'Selling price (+25%)', width: 150),
+                    field('retail', 'Retail price (+30%)', width: 150),
                     field('unit', 'Unit', hint: 'pc, set, L', width: 132),
                     field('reorder', 'Reorder at', width: 132),
                     field('location', 'Location', hint: 'Shelf / bin'),
